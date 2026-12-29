@@ -6,14 +6,22 @@ using EFT.Prestige;
 using EFT.Quests;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
+using EFT.UI.Health;
 using EFT.UI.Insurance;
 using EFT.UI.Screens;
+using UnityEngine;
 
 namespace TushonkaStutterBegone;
 
 internal static class Patches
 {
-    internal static void ShowControllerPrefix(InventoryScreen __instance, InventoryScreen.InventoryScreenController controller, out CallScope? __state)
+    internal static void ShowControllerPrefix(
+        InventoryScreen __instance,
+        InventoryScreen.InventoryScreenController controller
+#if TSB_PROFILING
+        , out CallScope? __state
+#endif
+        )
     {
         try
         {
@@ -23,6 +31,7 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("show-controller", ex); }
 
+#if TSB_PROFILING
         __state = ProfilerRuntime.EnterCall("InventoryScreen.Show(controller)", "inventory_open", ctx =>
         {
             if (controller == null) return;
@@ -41,9 +50,14 @@ internal static class Patches
             }
             catch { }
         });
+#endif
     }
 
-    internal static bool ShowFullPrefix(InventoryScreen __instance, IHealthController healthController, InventoryController controller, QuestController questController, AchievementsController achievementsController, PrestigeController prestigeController, CompoundItem lootItem, EInventoryTab tab, IEftSession session, ItemContext itemContext, bool showAsGridContent, out CallScope? __state)
+    internal static bool ShowFullPrefix(InventoryScreen __instance, IHealthController healthController, InventoryController controller, QuestController questController, AchievementsController achievementsController, PrestigeController prestigeController, CompoundItem lootItem, EInventoryTab tab, IEftSession session, ItemContext itemContext, bool showAsGridContent
+#if TSB_PROFILING
+        , out CallScope? __state
+#endif
+        )
     {
         bool fast = false;
         try
@@ -53,6 +67,7 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("show-full", ex); }
 
+#if TSB_PROFILING
         __state = ProfilerRuntime.EnterCall("InventoryScreen.Show(full)", "inventory_open", ctx =>
         {
             if (lootItem != null)
@@ -63,10 +78,15 @@ internal static class Patches
             try { ctx.Tab = tab.ToString(); } catch { }
             ctx.ShowAsGrid = showAsGridContent;
         });
+#endif
         return !fast;
     }
 
-    internal static bool ClosePrefix(InventoryScreen __instance, out CallScope? __state)
+    internal static bool ClosePrefix(InventoryScreen __instance
+#if TSB_PROFILING
+        , out CallScope? __state
+#endif
+        )
     {
         bool keep = false;
         try
@@ -78,11 +98,17 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("close-prefix", ex); }
 
+#if TSB_PROFILING
         __state = ProfilerRuntime.EnterCall("InventoryScreen.Close", "inventory_close", null);
+#endif
         return !keep;
     }
 
-    internal static void CloseActionPrefix(InventoryScreen.InventoryScreenController __instance, out CallScope? __state)
+    internal static void CloseActionPrefix(InventoryScreen.InventoryScreenController __instance
+#if TSB_PROFILING
+        , out CallScope? __state
+#endif
+        )
     {
         try
         {
@@ -94,19 +120,27 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("close-action-prefix", ex); }
 
+#if TSB_PROFILING
         __state = ProfilerRuntime.EnterCall("InventoryScreenController.CloseAction", "inventory_close", null);
+#endif
     }
 
-    internal static void ItemsPanelShowPrefix(ItemsPanel __instance, CompoundItem lootItem, bool inRaid, out CallScope? __state)
+    internal static void ItemsPanelShowPrefix(ItemsPanel __instance, CompoundItem lootItem, bool inRaid
+#if TSB_PROFILING
+        , out CallScope? __state
+#endif
+        )
     {
         try
         {
             ContainersPoolRuntime.EndRaidClose();
             ContainersPoolRuntime.NoteItemsPanelState(__instance);
             ContainersPoolRuntime.NoteItemsPanelShow(__instance, lootItem, inRaid);
+            ContainersPoolRuntime.BeginItemsPanelShow(__instance);
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("items-show", ex); }
 
+#if TSB_PROFILING
         __state = ProfilerRuntime.EnterCall("ItemsPanel.Show", "items_panel_open", ctx =>
         {
             if (lootItem != null)
@@ -116,9 +150,20 @@ internal static class Patches
             }
             ctx.InRaid = inRaid;
         });
+#endif
     }
 
-    internal static void UpdateEquipmentPrefix(ItemsPanel __instance, out CallScope? __state)
+    internal static void ItemsPanelShowPostfix(ItemsPanel __instance)
+    {
+        try { ContainersPoolRuntime.EndItemsPanelShow(); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("items-show-post", ex); }
+    }
+
+    internal static void UpdateEquipmentPrefix(ItemsPanel __instance
+#if TSB_PROFILING
+        , out CallScope? __state
+#endif
+        )
     {
         try
         {
@@ -127,7 +172,28 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("update-equipment-prefix", ex); }
 
+#if TSB_PROFILING
         __state = ProfilerRuntime.EnterCall("ItemsPanel.UpdateEquipment", "update_equipment", null);
+#endif
+    }
+
+    /// <summary>
+    /// Scoped override for GameObject.get_activeSelf: only returns false for the tracked ItemsPanel root
+    /// during the synchronous guard check of ItemsPanel.Show (flag set in ItemsPanelShowPrefix, cleared in
+    /// ItemsPanelShowPostfix / Tick safety). Everything else runs the original getter.
+    /// </summary>
+    internal static bool GetActiveSelfPrefix(GameObject __instance, ref bool __result)
+    {
+        try
+        {
+            if (ContainersPoolRuntime.ShouldFakeInactiveActiveSelf(__instance))
+            {
+                __result = false;
+                return false;
+            }
+        }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("get-active-self", ex); }
+        return true;
     }
 
     internal static bool ContainersInstantiatePrefix(ContainersPanel __instance, EquipmentSlot slotName, ref SlotView __result)
@@ -168,6 +234,7 @@ internal static class Patches
         {
             if (ContainersPoolRuntime.TryKeepPlayerContainersOnClose(__instance)) return false;
             ContainersPoolRuntime.ReclaimNonPlayerContainers(__instance, "panel-close");
+            if (ContainersPoolRuntime.TryKeepCorpseContainersActive(__instance)) return false;
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("containers-close", ex); }
         return true;
@@ -200,6 +267,9 @@ internal static class Patches
         try
         {
             if (ContainersPoolRuntime.TrySkipTrackedItemsPanelClose(__instance)) return false;
+            if (ContainersPoolRuntime.TryFakeCloseItemsPanel(__instance)) return false;
+            if (ContainersPoolRuntime.TrySkipPlayerHealthParamsClose(__instance)) return false;
+            if (ContainersPoolRuntime.TrySkipPlayerHealthPanelClose(__instance)) return false;
             return !ContainersPoolRuntime.TrySkipPlayerEquipmentClose(__instance);
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("uielement-close", ex); return true; }
@@ -230,7 +300,11 @@ internal static class Patches
 
     internal static bool ComplexStashShowPrefix(ComplexStashPanel __instance, InventoryController inventoryController, ItemContext equipmentContext, InventoryEquipment equipment, SkillManager skills, InsuranceCompany insurance, ItemUiContext itemUiContext)
     {
-        try { return !ContainersPoolRuntime.TryFastComplexStashShow(__instance, inventoryController, equipmentContext, equipment, skills, insurance, itemUiContext); }
+        try
+        {
+            ContainersPoolRuntime.OnComplexStashShowEnter(__instance);
+            return !ContainersPoolRuntime.TryFastComplexStashShow(__instance, inventoryController, equipmentContext, equipment, skills, insurance, itemUiContext);
+        }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("complex-show", ex); return true; }
     }
 
@@ -246,15 +320,125 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.NoteError("complex-close", ex); return true; }
     }
 
+    internal static bool ComplexStashUnconfigurePrefix(ComplexStashPanel __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipComplexUnConfigure(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("complex-unconfigure", ex); return true; }
+    }
+
+    internal static bool CreateGridsPrefix(Item item, ContainedGridsView containedGridsTemplate, ref ContainedGridsView __result, out string? __state)
+    {
+        __state = null;
+        try { return !ContainersPoolRuntime.TryTakePooledGridForCreateGrids(item, containedGridsTemplate, ref __result, out __state); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("create-grids", ex); return true; }
+    }
+
+    internal static void CreateGridsPostfix(ContainedGridsView __result, string? __state)
+    {
+        try { ContainersPoolRuntime.RememberCreatedGrids(__result, __state); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("create-grids-post", ex); }
+    }
+
+    internal static bool SearchableGridsCleanupPrefix(SearchableItemView.__c__DisplayClass12_0 __instance)
+    {
+        try { return !ContainersPoolRuntime.TryRecycleGridsForCleanup(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("grid-cleanup", ex); return true; }
+    }
+
+    internal static bool SimpleStashShowPrefix(SimpleStashPanel __instance, CompoundItem item)
+    {
+        try { return !ContainersPoolRuntime.TrySkipSimpleStashShow(__instance, item); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("simple-show", ex); return true; }
+    }
+
+    internal static void SimpleStashShowPostfix(SimpleStashPanel __instance, CompoundItem item)
+    {
+        try { ContainersPoolRuntime.OnSimpleStashShowFinished(__instance, item); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("simple-show-post", ex); }
+    }
+
+    internal static bool SimpleStashClosePrefix(SimpleStashPanel __instance)
+    {
+        try { return !ContainersPoolRuntime.TryKeepSimpleStashOnClose(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("simple-close", ex); return true; }
+    }
+
+    internal static void TabGroupSelectionHandlerPrefix(TabGroup __instance, Tab tab, bool isSelected)
+    {
+        try { ContainersPoolRuntime.OnTabGroupSelectionChanged(__instance, tab, isSelected); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("tab-selection", ex); }
+    }
+
+    internal static void TrySwitchTabPrefix(InventoryScreen __instance, EInventoryTab tab)
+    {
+        try { ContainersPoolRuntime.OnTrySwitchTab(__instance, tab); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("try-switch-tab", ex); }
+    }
+
+    internal static bool UiInputNodeClosePrefix(UIInputNode __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipQuickAccessInputClose(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("uiinput-close", ex); return true; }
+    }
+
+    internal static bool QuickAccessShowPrefix(InventoryScreenQuickAccessPanel __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipQuickAccessShow(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("quick-show", ex); return true; }
+    }
+
+    internal static void QuickAccessShowPostfix(InventoryScreenQuickAccessPanel __instance)
+    {
+        ContainersPoolRuntime.OnQuickAccessShowFinished(__instance);
+    }
+
+    internal static bool QuickAccessHidePrefix(InventoryScreenQuickAccessPanel __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipQuickAccessHide(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("quick-hide", ex); return true; }
+    }
+
+    internal static bool QuickAccessAnimatedHidePrefix(InventoryScreenQuickAccessPanel __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipQuickAccessAnimatedHide(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("quick-anim-hide", ex); return true; }
+    }
+
+    internal static bool HealthParametersShowPrefix(HealthParametersPanel __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipPlayerHealthParamsShow(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("healthparams-show", ex); return true; }
+    }
+
+    internal static void HealthParametersShowPostfix(HealthParametersPanel __instance)
+    {
+        ContainersPoolRuntime.OnHealthParamsShowFinished(__instance);
+    }
+
+    internal static bool HealthPanelShowPrefix(InventoryScreenHealthPanel __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipPlayerHealthPanelShow(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("healthpanel-show", ex); return true; }
+    }
+
+    internal static void HealthPanelShowPostfix(InventoryScreenHealthPanel __instance)
+    {
+        ContainersPoolRuntime.OnHealthPanelShowFinished(__instance);
+    }
+
     internal static void WorldStartedPostfix(GameWorld __instance)
     {
+#if TSB_PROFILING
         ProfilerRuntime.OnWorldStarted();
-        ContainersPoolRuntime.OnWorldStarted();
+#endif
+        ContainersPoolRuntime.OnWorldStarted(__instance);
         HudKeepAliveRuntime.OnWorldStarted(__instance);
     }
 
+#if TSB_PROFILING
     internal static void Finalizer(CallScope? __state, Exception? __exception)
     {
         ProfilerRuntime.ExitCall(__state, __exception);
     }
+#endif
 }

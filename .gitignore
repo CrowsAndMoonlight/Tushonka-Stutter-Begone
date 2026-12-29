@@ -1,6 +1,7 @@
+﻿build/
+build-release/
 bin/
 obj/
-build/
 .vs/
 *.user
 *.suo

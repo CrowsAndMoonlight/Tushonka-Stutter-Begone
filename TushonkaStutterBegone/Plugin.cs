@@ -9,6 +9,8 @@ using EFT.Prestige;
 using EFT.Quests;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
+using EFT.UI.Health;
+using EFT.UI.Insurance;
 using EFT.UI.Screens;
 using HarmonyLib;
 using UnityEngine;
@@ -18,29 +20,45 @@ namespace TushonkaStutterBegone;
 [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
 public sealed class Plugin : BasePlugin
 {
-    public const string PluginGuid = "local.spt.tushonkastutterbegone";
+    public const string PluginGuid = "com.crowsandmoonlight.tushonkastutterbegone";
     public const string PluginName = "Tushonka-Stutter-Begone";
-    public const string PluginVersion = "1.7.0";
+#if TSB_PROFILING
+    public const string PluginVersion = "1.8.0-dev";
+#else
+    public const string PluginVersion = "1.8.0";
+#endif
 
     public override void Load()
     {
         var harmony = new Harmony(PluginGuid);
         var statuses = new Dictionary<string, string>();
 
-        var smoothInventory = Config.Bind(
-            "Fix",
-            "SmoothInventoryOpen",
+        var enabledCfg = Config.Bind(
+            "General",
+            "Enabled",
             true,
-            "Raid inventory fixes: pool/reuse ContainersPanel slot views, keep the player's ContainersPanel, EquipmentTab, InventoryScreen, raid HUD and corpse EquipmentTab clone alive across inventory opens/closes/tab switches, and keep looted Pockets slot views in the right layout order. Set false for an unmodified baseline.");
-        var prewarmViews = Config.Bind(
-            "Fix",
-            "PrewarmSlotViews",
+            "Master switch for all Tushonka-Stutter-Begone fixes and performance improvements. Set to false to disable the mod's behavior (troubleshooting / A-B comparison). Requires restarting the game.");
+        var prewarmCfg = Config.Bind(
+            "General",
+            "Prewarm",
             true,
-            "After a world starts, build pooled ContainersPanel slot views one per frame so the first open can reuse them.");
-        ContainersPoolRuntime.Initialize(Log, smoothInventory.Value, prewarmViews.Value);
-        HudKeepAliveRuntime.Initialize(smoothInventory.Value);
+            "Prewarm pooled inventory views (slot views and grid layouts) during idle frames after a raid starts so the first inventory/container/corpse open is smoother. Requires restarting the game.");
+#if TSB_PROFILING
+        var profilingCfg = Config.Bind(
+            "Profiling",
+            "Enabled",
+            true,
+            "Profiling/dev build only: enables the event profiler (events-*.jsonl) and diagnostic timers. Disable to run the profiling build without profiling overhead. Release builds contain no profiling code. Requires restarting the game.");
+        bool profilingOn = profilingCfg.Value;
+#endif
+#if TSB_PROFILING
+        ContainersPoolRuntime.SetProfilingActive(profilingOn);
+#endif
+        ContainersPoolRuntime.Initialize(Log, enabledCfg.Value, prewarmCfg.Value);
+        HudKeepAliveRuntime.Initialize(enabledCfg.Value);
 
-        // Event hooks (recorded into events-*.jsonl by ProfilerRuntime).
+        // Event hooks (recorded into events-*.jsonl by ProfilerRuntime in development builds; in release
+        // builds these hooks only drive the fixes).
         TryPatch(harmony, statuses, "InventoryScreen.Show(controller)",
             AccessTools.Method(typeof(InventoryScreen), "Show", new[] { typeof(InventoryScreen.InventoryScreenController) }),
             prefix: nameof(Patches.ShowControllerPrefix));
@@ -63,7 +81,8 @@ public sealed class Plugin : BasePlugin
 
         TryPatch(harmony, statuses, "ItemsPanel.Show",
             AccessTools.Method(typeof(ItemsPanel), "Show"),
-            prefix: nameof(Patches.ItemsPanelShowPrefix));
+            prefix: nameof(Patches.ItemsPanelShowPrefix),
+            postfix: nameof(Patches.ItemsPanelShowPostfix));
 
         TryPatch(harmony, statuses, "ItemsPanel.UpdateEquipment",
             AccessTools.Method(typeof(ItemsPanel), "UpdateEquipment"),
@@ -128,22 +147,123 @@ public sealed class Plugin : BasePlugin
             prefix: nameof(Patches.ComplexStashClosePrefix),
             useDefaultFinalizer: false);
 
-        ProfilerRuntime.Initialize(Log, statuses);
-        AddComponent<ProfilerRunner>();
-        ProfilerRuntime.InstallPlayerLoopTiming();
+        TryPatch(harmony, statuses, "ComplexStashPanel.UnConfigure",
+            AccessTools.Method(typeof(ComplexStashPanel), "UnConfigure"),
+            prefix: nameof(Patches.ComplexStashUnconfigurePrefix),
+            useDefaultFinalizer: false);
 
-        Log.LogInfo($"{PluginName} {PluginVersion} loaded. Event log: {(ProfilerRuntime.SessionFile.Length > 0 ? ProfilerRuntime.SessionFile : "<unavailable>")}");
-        Log.LogInfo($"fix SmoothInventoryOpen -> {(smoothInventory.Value ? "enabled" : "disabled")}; PrewarmSlotViews -> {(prewarmViews.Value ? "enabled" : "disabled")}");
+        TryPatch(harmony, statuses, "ContainedGridsView.CreateGrids",
+            AccessTools.Method(typeof(ContainedGridsView), "CreateGrids"),
+            prefix: nameof(Patches.CreateGridsPrefix),
+            postfix: nameof(Patches.CreateGridsPostfix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "SearchableItemView.Show cleanup",
+            AccessTools.Method(typeof(SearchableItemView.__c__DisplayClass12_0), "_Show_b__0"),
+            prefix: nameof(Patches.SearchableGridsCleanupPrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "SimpleStashPanel.Show",
+            AccessTools.Method(typeof(SimpleStashPanel), "Show"),
+            prefix: nameof(Patches.SimpleStashShowPrefix),
+            postfix: nameof(Patches.SimpleStashShowPostfix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "SimpleStashPanel.Close",
+            AccessTools.Method(typeof(SimpleStashPanel), "Close"),
+            prefix: nameof(Patches.SimpleStashClosePrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "TabGroup.SelectionChangedHandler",
+            AccessTools.Method(typeof(TabGroup), "SelectionChangedHandler"),
+            prefix: nameof(Patches.TabGroupSelectionHandlerPrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "InventoryScreen.TrySwitchTab",
+            AccessTools.Method(typeof(InventoryScreen), "TrySwitchTab"),
+            prefix: nameof(Patches.TrySwitchTabPrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "UIInputNode.Close",
+            AccessTools.Method(typeof(UIInputNode), "Close"),
+            prefix: nameof(Patches.UiInputNodeClosePrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "InventoryScreenQuickAccessPanel.Show(4)",
+            AccessTools.Method(typeof(InventoryScreenQuickAccessPanel), "Show", new[] { typeof(InventoryController), typeof(ItemUiContext), typeof(GamePlayerOwner), typeof(InsuranceCompany) }),
+            prefix: nameof(Patches.QuickAccessShowPrefix),
+            postfix: nameof(Patches.QuickAccessShowPostfix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "InventoryScreenQuickAccessPanel.Hide",
+            AccessTools.Method(typeof(InventoryScreenQuickAccessPanel), "Hide"),
+            prefix: nameof(Patches.QuickAccessHidePrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "InventoryScreenQuickAccessPanel.AnimatedHide",
+            AccessTools.Method(typeof(InventoryScreenQuickAccessPanel), "AnimatedHide"),
+            prefix: nameof(Patches.QuickAccessAnimatedHidePrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "HealthParametersPanel.Show",
+            AccessTools.Method(typeof(HealthParametersPanel), "Show"),
+            prefix: nameof(Patches.HealthParametersShowPrefix),
+            postfix: nameof(Patches.HealthParametersShowPostfix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "InventoryScreenHealthPanel.Show",
+            AccessTools.Method(typeof(InventoryScreenHealthPanel), "Show"),
+            prefix: nameof(Patches.HealthPanelShowPrefix),
+            postfix: nameof(Patches.HealthPanelShowPostfix),
+            useDefaultFinalizer: false);
+
+        var getActiveSelfTarget = typeof(GameObject).GetMethod("get_activeSelf", Type.EmptyTypes);
+        TryPatch(harmony, statuses, "GameObject.get_activeSelf",
+            getActiveSelfTarget,
+            prefix: nameof(Patches.GetActiveSelfPrefix),
+            useDefaultFinalizer: false);
+        ContainersPoolRuntime.EnableItemsPanelKeepActive(getActiveSelfTarget != null && statuses["GameObject.get_activeSelf"] == "ok");
+        ContainersPoolRuntime.EnableGridPool(statuses.TryGetValue("ContainedGridsView.CreateGrids", out var cgStatus) && cgStatus == "ok"
+            && statuses.TryGetValue("SearchableItemView.Show cleanup", out var gcStatus) && gcStatus == "ok");
+
+#if TSB_PROFILING
+        if (profilingOn)
+        {
+            Diag.Register(harmony, statuses);
+            ProfilerRuntime.Initialize(Log, statuses);
+        }
+#endif
+
+        AddComponent<ModRuntime>();
+#if TSB_PROFILING
+        if (profilingOn)
+        {
+            ProfilerRuntime.InstallPlayerLoopTiming();
+            Log.LogInfo($"{PluginName} {PluginVersion} loaded. Event log: {(ProfilerRuntime.SessionFile.Length > 0 ? ProfilerRuntime.SessionFile : "<unavailable>")}");
+        }
+        else
+        {
+            Log.LogInfo($"{PluginName} {PluginVersion} loaded (profiling disabled via config).");
+        }
+        Log.LogInfo($"fix Enabled -> {(enabledCfg.Value ? "enabled" : "disabled")}; Prewarm -> {(prewarmCfg.Value ? "enabled" : "disabled")}; Profiling -> {(profilingOn ? "enabled" : "disabled")}");
         foreach (var status in statuses)
         {
-            if (status.Value == "ok") Log.LogInfo($"hook {status.Key} -> ok");
+            if (status.Value == "ok")
+            {
+                if (profilingOn) Log.LogInfo($"hook {status.Key} -> ok");
+            }
             else Log.LogWarning($"hook {status.Key} -> {status.Value}");
         }
+#else
+        Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
+#endif
     }
 
     public override bool Unload()
     {
-        ProfilerRuntime.Shutdown();
+#if TSB_PROFILING
+        if (ContainersPoolRuntime.ProfilingActive) ProfilerRuntime.Shutdown();
+#endif
         return true;
     }
 
@@ -159,8 +279,12 @@ public sealed class Plugin : BasePlugin
         {
             var prefixMethod = prefix == null ? null : new HarmonyMethod(AccessTools.Method(typeof(Patches), prefix));
             var postfixMethod = postfix == null ? null : new HarmonyMethod(AccessTools.Method(typeof(Patches), postfix));
+#if TSB_PROFILING
             var finalizerMethod = prefix == null || !useDefaultFinalizer ? null : new HarmonyMethod(AccessTools.Method(typeof(Patches), nameof(Patches.Finalizer)));
             harmony.Patch(target, prefix: prefixMethod, postfix: postfixMethod, finalizer: finalizerMethod);
+#else
+            harmony.Patch(target, prefix: prefixMethod, postfix: postfixMethod);
+#endif
             statuses[name] = "ok";
         }
         catch (Exception ex)
@@ -170,16 +294,24 @@ public sealed class Plugin : BasePlugin
     }
 }
 
-public class ProfilerRunner : MonoBehaviour
+public class ModRuntime : MonoBehaviour
 {
     private void Update()
     {
-        ProfilerRuntime.OnFrameTick();
+#if TSB_PROFILING
+        if (ContainersPoolRuntime.ProfilingActive)
+        {
+            Diag.Tick();
+            ProfilerRuntime.OnFrameTick();
+        }
+#endif
         ContainersPoolRuntime.Tick();
     }
 
     private void OnApplicationQuit()
     {
-        ProfilerRuntime.Shutdown();
+#if TSB_PROFILING
+        if (ContainersPoolRuntime.ProfilingActive) ProfilerRuntime.Shutdown();
+#endif
     }
 }

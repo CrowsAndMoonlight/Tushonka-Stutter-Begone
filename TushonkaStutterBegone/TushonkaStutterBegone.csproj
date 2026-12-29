@@ -7,7 +7,16 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TushonkaStutterBegone</AssemblyName>
     <RootNamespace>TushonkaStutterBegone</RootNamespace>
-    <Version>1.7.0</Version>
+    <VersionPrefix>1.8.0</VersionPrefix>
+    <Version Condition="'$(Profiling)' == 'true'">$(VersionPrefix)-dev</Version>
+    <Version Condition="'$(Profiling)' != 'true'">$(VersionPrefix)</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>Tushonka-Stutter-Begone</Product>
+    <Company>CrowsAndMoonlight</Company>
+    <Description>Client-side fixes and performance improvements for inventory, container and corpse UI stutter in SPT 5.0.1.</Description>
+    <Copyright>Copyright (c) 2026 CrowsAndMoonlight - MIT License</Copyright>
+    <RepositoryUrl>https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone</PackageProjectUrl>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
@@ -15,7 +24,47 @@
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <Deterministic>true</Deterministic>
     <SPTRoot Condition="'$(SPTRoot)' == ''">C:\SPT</SPTRoot>
+    <!-- Development builds: dotnet build -c Release -p:Profiling=true (adds profiler, event log, Diag timers).
+         Default/release builds contain only the fixes (no profiling, no debug logging, no files written). -->
+    <Profiling Condition="'$(Profiling)' == ''">false</Profiling>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Profiling)' == 'true'">
+    <DefineConstants>$(DefineConstants);TSB_PROFILING</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>RepositoryUrl</_Parameter1>
+      <_Parameter2>https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>SourceCode</_Parameter1>
+      <_Parameter2>https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>License</_Parameter1>
+      <_Parameter2>MIT</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Profiling)' != 'true'">
+    <Compile Remove="ProfilerRuntime.cs" />
+    <Compile Remove="EventLogWriter.cs" />
+    <Compile Remove="Models.cs" />
+    <Compile Remove="Diag.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Profiling)' == 'true'">
+    <Reference Include="Diz.Jobs">
+      <HintPath>$(SPTRoot)\BepInEx\interop\Diz.Jobs.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RenderStack">
+      <HintPath>$(SPTRoot)\BepInEx\interop\RenderStack.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
 
   <ItemGroup>
     <Reference Include="BepInEx.Core">

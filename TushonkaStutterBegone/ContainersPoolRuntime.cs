@@ -8,6 +8,7 @@ using EFT.Prestige;
 using EFT.Quests;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
+using EFT.UI.Health;
 using EFT.UI.Insurance;
 using EFT.UI.Screens;
 using UnityEngine;
@@ -44,6 +45,13 @@ internal static class ContainersPoolRuntime
     // Keyed by SlotView native pointer.
     private static readonly Dictionary<IntPtr, PooledEntry> Pool = new();
     private static readonly Dictionary<IntPtr, Queue<EquipmentSlot>> PrewarmQueues = new();
+    // Pooled ContainedGridsView instances (the per-container grid layouts created by
+    // SearchableItemView.Show): keyed by layout template name ("L:<LayoutName>") or fallback prefab pointer.
+    private static readonly Dictionary<string, List<ContainedGridsView>> GridPool = new();
+    private static readonly Dictionary<IntPtr, string> GridKeys = new();
+    private const int GridPoolMaxPerKey = 8;
+    private const int GridPoolMaxTotal = 48;
+    private static bool _gridPoolOk;
     private static readonly HashSet<string> Logged = new();
     private static readonly List<ContainersPanel> PrewarmPanels = new();
 
@@ -56,6 +64,17 @@ internal static class ContainersPoolRuntime
     private static int _prewarmSearchFrames;
     private static int _prewarmCreated;
     private static int _forceNewInstantiate;
+
+    // Idle prewarm of ContainedGridsView pool entries for the player's own container layouts (after world
+    // start, one per frame): the first inventory open then avoids cold Object.Instantiate (~7.7 ms).
+    private static GameWorld? _worldRef;
+    private static bool _gridPrewarmPending;
+    private static int _gridPrewarmDelay;
+    private static int _gridPrewarmCursor;
+    private static int _gridPrewarmCreated;
+    private static int _gridPrewarmRetries;
+    private static List<Item>? _gridPrewarmItems;
+    private static List<string>? _gridPrewarmKeys;
 
     // Raid keep-alive state (player's own inventory only).
     private static IntPtr _playerInventoryControllerKey;
@@ -84,12 +103,76 @@ internal static class ContainersPoolRuntime
     private static Vector3 _screenHomeLocalPos;
     private static bool _screenMoved;
 
+    // ItemsPanel keep-active state: Close is replaced by UI.Dispose() only, and Show is presented a
+    // "not active" root via a scoped GameObject.get_activeSelf override so its vanilla body runs
+    // without deactivating/reactivating the hierarchy (no OnDisable/OnEnable churn, no canvas re-dirty).
+    private static IntPtr _fakeInactiveItemsPanel;
+    private static int _fakeInactiveFrame;
+    private static bool _fakeActiveSelfHookOk;
+    // While closed (non-ItemsPanel top-level tabs, loot/corpse close, flush) the kept-active ItemsPanel
+    // root is moved off-canvas so it can never draw over/under the newly shown tab screen; the position
+    // is restored before the next ItemsPanel.Show body runs.
+    private static bool _itemsPanelMoved;
+    private static Vector3 _itemsPanelHomeLocalPos;
+
+    // Top-level Gear <-> Health tab switch: both tabs reuse the same ItemsPanel (only the left-side
+    // ItemsTab changes and the loot item/context stay identical). Remember the switch so ItemsPanel.Close
+    // and the loot panels' Close can leave an already-open corpse/container loot panel untouched, and so
+    // the ItemsPanel.Show that follows can skip re-showing it.
+    private static bool _tabSwitchKeepLoot;
+    private static int _tabSwitchKeepLootFrame;
+    private static bool _inItemsPanelCloseDispose;
+    private static bool _inItemsPanelDispose;
+
+    // ItemsPanel's Quick Use bar (InventoryScreenQuickAccessPanel): kept shown across ItemsPanel.Close/
+    // Show cycles (tab switches, loot/plain opens & closes) so QuickAccessPanel.Hide (~0.55 ms) and
+    // QuickAccessPanel.Show(4) (~1.0 ms) are skipped; RefreshSelection still runs after its Show call.
+    private static bool _quickShown;
+    private static bool _quickKept;
+    private static int _quickKeptFrame;
+    // HUD screen's separate QuickAccessPanel: hidden off-canvas (instead of Hide + AnimatedHide) while the
+    // inventory is open, restored + Show skipped when the inventory closes.
+    private static bool _hudQuickKept;
+    private static bool _hudQuickMoved;
+    private static Vector3 _hudQuickHomePos;
+    private static InventoryScreenQuickAccessPanel? _hudQuickRef;
+
+    // Player Health panels keep-alive across tab switches (raid ItemsPanel, Health tab).
+    private static IntPtr _healthParamsKey;
+    private static HealthParametersPanel? _healthParamsRef;
+    private static bool _healthParamsAlive;
+    private static bool _healthParamsMoved;
+    private static Vector3 _healthParamsHome;
+    private static IntPtr _healthPanelKey;
+    private static InventoryScreenHealthPanel? _healthPanelRef;
+    private static bool _healthPanelAlive;
+    private static bool _healthPanelMoved;
+    private static Vector3 _healthPanelHome;
+    // Set when the loot panel's Close was skipped for a Gear <-> Health tab switch: the very next
+    // Show of that panel is the same tab switch's re-Show and must be skipped too (keeps the panel
+    // shown and untouched, regardless of how many frames the async tab switch spans).
+    private static bool _complexKeptForTabSwitch;
+    private static int _complexKeptFrame;
+    private static bool _simpleKeptForTabSwitch;
+    private static int _simpleKeptFrame;
+
     // Raid corpse ComplexStashPanel EquipmentTab clone keep-alive (one clone reused across corpses).
     private static IntPtr _complexPanelKey;
     private static ComplexStashPanel? _complexPanelRef;
     private static EquipmentTab? _corpseTab;
     private static bool _corpsePrewarmPending;
     private static int _corpsePrewarmNextFrame;
+    // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
+    // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
+    private static bool _complexPanelMoved;
+    private static Vector3 _complexPanelHomeLocalPos;
+    private static bool _complexPanelShown;
+
+    // Container loot (SimpleStashPanel shown by the raid ItemsPanel) tracking, used to keep it open across
+    // the Gear <-> Health top-level tab switch like the corpse loot panel.
+    private static bool _simpleLootShown;
+    private static IntPtr _simpleLootPanelKey;
+    private static IntPtr _simpleLootItemKey;
 
     internal static void Initialize(ManualLogSource log, bool enabled, bool prewarmEnabled)
     {
@@ -107,6 +190,39 @@ internal static class ContainersPoolRuntime
     {
         RestoreMovedScreenIfNeeded();
         RestoreMovedEquipmentTabIfNeeded();
+        RestoreComplexPanelIfNeeded();
+        RestoreItemsPanelIfNeeded();
+        RestoreAuxPanelsIfNeeded();
+        ClearGridPool(true);
+        _tabSwitchKeepLoot = false;
+        _tabSwitchKeepLootFrame = 0;
+        _inItemsPanelCloseDispose = false;
+        _inItemsPanelDispose = false;
+        _quickShown = false;
+        _quickKept = false;
+        _quickKeptFrame = 0;
+        _hudQuickKept = false;
+        _hudQuickMoved = false;
+        _hudQuickHomePos = default;
+        _hudQuickRef = null;
+        _healthParamsKey = IntPtr.Zero;
+        _healthParamsRef = null;
+        _healthParamsAlive = false;
+        _healthParamsMoved = false;
+        _healthParamsHome = default;
+        _healthPanelKey = IntPtr.Zero;
+        _healthPanelRef = null;
+        _healthPanelAlive = false;
+        _healthPanelMoved = false;
+        _healthPanelHome = default;
+        _complexKeptForTabSwitch = false;
+        _complexKeptFrame = 0;
+        _simpleKeptForTabSwitch = false;
+        _simpleKeptFrame = 0;
+        _complexPanelShown = false;
+        _simpleLootShown = false;
+        _simpleLootPanelKey = IntPtr.Zero;
+        _simpleLootItemKey = IntPtr.Zero;
         _playerInventoryControllerKey = IntPtr.Zero;
         _playerEquipmentKey = IntPtr.Zero;
         _playerEquipmentRef = null;
@@ -129,12 +245,22 @@ internal static class ContainersPoolRuntime
         _lastPlainItemsFrame = int.MinValue;
         _screenHomeLocalPos = default;
         _screenMoved = false;
+        _fakeInactiveItemsPanel = IntPtr.Zero;
+        _fakeInactiveFrame = 0;
 
         _complexPanelKey = IntPtr.Zero;
         _complexPanelRef = null;
         _corpseTab = null;
         _corpsePrewarmPending = false;
         _corpsePrewarmNextFrame = 0;
+        _worldRef = null;
+        _gridPrewarmPending = false;
+        _gridPrewarmDelay = 0;
+        _gridPrewarmCursor = 0;
+        _gridPrewarmCreated = 0;
+        _gridPrewarmRetries = 0;
+        _gridPrewarmItems = null;
+        _gridPrewarmKeys = null;
     }
 
     /// <summary>Updates whether the ItemsPanel is currently showing its Gear tab.</summary>
@@ -163,9 +289,10 @@ internal static class ContainersPoolRuntime
         _raidClosing = false;
     }
 
-    internal static void OnWorldStarted()
+    internal static void OnWorldStarted(GameWorld? world)
     {
         ResetPlayerState();
+        _worldRef = world;
         if (!_enabled || !_prewarmEnabled) return;
         _prewarmScheduled = true;
         _prewarmDelay = PrewarmDelayFrames;
@@ -174,12 +301,33 @@ internal static class ContainersPoolRuntime
         _prewarmCreated = 0;
         PrewarmPanels.Clear();
         PrewarmQueues.Clear();
+        _gridPrewarmPending = true;
+        _gridPrewarmDelay = PrewarmDelayFrames + 10;
+        _gridPrewarmCursor = 0;
+        _gridPrewarmCreated = 0;
+        _gridPrewarmRetries = 0;
+        _gridPrewarmItems = null;
+        _gridPrewarmKeys = null;
     }
 
     internal static void Tick()
     {
         if (!_enabled) return;
+        // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.
+        if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
+            _fakeInactiveItemsPanel = IntPtr.Zero;
+        // Safety: a Gear <-> Health keep-loot window spans the synchronous tab switch (plus async
+        // UpdateEquipment yields inside ItemsPanel.Show).
+        if (_tabSwitchKeepLoot && Time.frameCount - _tabSwitchKeepLootFrame > 5)
+            _tabSwitchKeepLoot = false;
+        // Safety: a skipped loot-panel Close must be consumed by the next Show within a short window.
+        if (_complexKeptForTabSwitch && Time.frameCount - _complexKeptFrame > 300) _complexKeptForTabSwitch = false;
+        if (_simpleKeptForTabSwitch && Time.frameCount - _simpleKeptFrame > 300) _simpleKeptForTabSwitch = false;
+        // _quickKept intentionally has no frame expiry: it bridges the whole closed period (can be minutes
+        // in raid) until the next ItemsPanel.Show consumes it, or a normal Hide/Show/reset clears it.
+        TickHudQuickKeep();
         TickCorpsePrewarm();
+        TickGridPrewarm();
         if (!_prewarmEnabled || !_prewarmScheduled) return;
         if (_prewarmDelay > 0)
         {
@@ -212,6 +360,133 @@ internal static class ContainersPoolRuntime
             _prewarmScheduled = false;
             LogOnce("prewarm-tick", $"prewarm tick failed: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private static void TickGridPrewarm()
+    {
+        if (!_gridPrewarmPending || !_prewarmEnabled || !_gridPoolOk) return;
+        if (_gridPrewarmDelay > 0)
+        {
+            _gridPrewarmDelay--;
+            return;
+        }
+        try
+        {
+            if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+            if (_gridPrewarmItems == null)
+            {
+                if (!TryBuildGridPrewarmQueue())
+                {
+                    _gridPrewarmRetries++;
+                    if (_gridPrewarmRetries > 600) _gridPrewarmPending = false;
+                    return;
+                }
+            }
+            if (_gridPrewarmItems == null || _gridPrewarmKeys == null) { _gridPrewarmPending = false; return; }
+            if (_gridPrewarmCursor >= _gridPrewarmItems.Count)
+            {
+                _gridPrewarmPending = false;
+                LogInfo($"prewarm: grid layouts complete, {_gridPrewarmCreated} ContainedGridsView(s) built ({string.Join(", ", _gridPrewarmKeys)})");
+                return;
+            }
+            int idx = _gridPrewarmCursor++;
+            var item = _gridPrewarmItems[idx];
+            string key = _gridPrewarmKeys[idx];
+            if (item == null || item.Pointer == IntPtr.Zero) return;
+            var view = ContainedGridsView.CreateGrids(item, null!);
+            if (view != null && view.Pointer != IntPtr.Zero && view.m_CachedPtr != IntPtr.Zero)
+            {
+                try { if (view.gameObject.activeSelf) view.gameObject.SetActive(false); } catch { }
+                try { view.transform.SetParent(null, false); } catch { }
+                if (AddGridToPool(key, view))
+                {
+                    GridKeys[view.Pointer] = key;
+                    _gridPrewarmCreated++;
+                }
+                else
+                {
+                    try { UnityEngine.Object.Destroy(view.gameObject); } catch { }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _gridPrewarmPending = false;
+            LogOnce("grid-prewarm-tick", $"grid prewarm failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static bool TryBuildGridPrewarmQueue()
+    {
+        var world = _worldRef;
+        if (world == null || world.Pointer == IntPtr.Zero || world.m_CachedPtr == IntPtr.Zero) return false;
+        var player = world.MainPlayer;
+        if (player == null || player.Pointer == IntPtr.Zero || player.m_CachedPtr == IntPtr.Zero) return false;
+        var equipment = player.Equipment;
+        if (equipment == null)
+        {
+            var inv = player.Inventory;
+            if (inv != null) equipment = inv.Equipment;
+        }
+        if (equipment == null || equipment.Pointer == IntPtr.Zero) return false;
+
+        var items = new List<Item>();
+        var keys = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<IntPtr>();
+        var stack = new Stack<Item>();
+        stack.Push(equipment);
+        while (stack.Count > 0)
+        {
+            var it = stack.Pop();
+            if (it == null || it.Pointer == IntPtr.Zero || !visited.Add(it.Pointer)) continue;
+            string? k = ComputeGridPoolKey(it, null);
+            if (k != null && k.StartsWith("L:", StringComparison.Ordinal) && seen.Add(k))
+            {
+                items.Add(it);
+                keys.Add(k);
+            }
+            if (it is CompoundItem compound)
+            {
+                try
+                {
+                    var slots = compound.Slots;
+                    if (slots != null)
+                    {
+                        for (int i = 0; i < slots.Length; i++)
+                        {
+                            var si = slots[i]?.ContainedItem;
+                            if (si != null && si.Pointer != IntPtr.Zero) stack.Push(si);
+                        }
+                    }
+                }
+                catch (Exception ex) { NoteError("grid-prewarm-slots", ex); }
+                try
+                {
+                    var containers = compound.Containers;
+                    if (containers != null)
+                    {
+                        foreach (var c in containers)
+                        {
+                            if (c == null) continue;
+                            var cItems = c.Items;
+                            if (cItems == null) continue;
+                            foreach (var ci in cItems)
+                                if (ci != null && ci.Pointer != IntPtr.Zero) stack.Push(ci);
+                        }
+                    }
+                }
+                catch (Exception ex) { NoteError("grid-prewarm-containers", ex); }
+            }
+        }
+        _gridPrewarmItems = items;
+        _gridPrewarmKeys = keys;
+        if (items.Count == 0)
+        {
+            _gridPrewarmPending = false;
+            LogInfo("prewarm: grid layouts skipped (no layout items found on player)");
+        }
+        return true;
     }
 
     private static void TickCorpsePrewarm()
@@ -292,9 +567,12 @@ internal static class ContainersPoolRuntime
         }
     }
 
+    [System.Diagnostics.Conditional("TSB_PROFILING")]
     internal static void NoteError(string context, Exception ex)
     {
+#if TSB_PROFILING
         LogOnce("err-" + context, $"{context} failed: {ex.GetType().Name}: {ex.Message}");
+#endif
     }
 
     /// <summary>Called for every InventoryScreen.Show(controller). Captures the player's inventory identity for raid opens.</summary>
@@ -348,6 +626,7 @@ internal static class ContainersPoolRuntime
             {
                 if (_screenKept) FlushKeptScreen(_screenRef, "retrack");
                 RestoreMovedScreenIfNeeded();
+                RestoreItemsPanelIfNeeded();
                 _screenKey = screen.Pointer;
                 _screenKept = false;
                 _keepThisClose = false;
@@ -355,6 +634,24 @@ internal static class ContainersPoolRuntime
                 _lastPlainItemsFrame = int.MinValue;
                 _screenCanvasGroup = null;
                 _screenMoved = false;
+                _tabSwitchKeepLoot = false;
+                _complexKeptForTabSwitch = false;
+                _simpleKeptForTabSwitch = false;
+                _quickShown = false;
+                _quickKept = false;
+                _hudQuickKept = false;
+                _hudQuickMoved = false;
+                _hudQuickRef = null;
+                _healthParamsKey = IntPtr.Zero;
+                _healthParamsAlive = false;
+                _healthParamsMoved = false;
+                _healthPanelKey = IntPtr.Zero;
+                _healthPanelAlive = false;
+                _healthPanelMoved = false;
+                _complexPanelShown = false;
+                _simpleLootShown = false;
+                _simpleLootPanelKey = IntPtr.Zero;
+                _simpleLootItemKey = IntPtr.Zero;
             }
             _screenRef = screen;
             var ip = screen._itemsPanel;
@@ -440,6 +737,584 @@ internal static class ContainersPoolRuntime
         if (_itemsPanelKey == IntPtr.Zero || element.Pointer != _itemsPanelKey) return false;
         LogOnce("keep-screen-items-close", "keep-alive: raid ItemsPanel.Close skipped (screen closing, kept alive)");
         return true;
+    }
+
+    /// <summary>Plugin calls this after registering hooks; if the get_activeSelf override could not be
+    /// installed, the ItemsPanel keep-active paths stay off so Close/Show run vanilla.</summary>
+    internal static void EnableItemsPanelKeepActive(bool enabled)
+    {
+        _fakeActiveSelfHookOk = enabled;
+    }
+
+    /// <summary>
+    /// UIElement.Close prefix for the tracked raid ItemsPanel in every other close flow (tab switch,
+    /// loot/corpse close, FlushKeptScreen). Replicates UI.Dispose() (which also closes SimpleStashPanel /
+    /// ComplexStashPanel registered on ItemsPanel.UI) but keeps the root active so the next ItemsPanel.Show
+    /// does not pay SetActive(false/true) and the full OnDisable/OnEnable canvas re-dirty.
+    /// </summary>
+    internal static bool TryFakeCloseItemsPanel(UIElement? element)
+    {
+        if (!_enabled || element == null || element.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (!_fakeActiveSelfHookOk) return false;
+            if (_itemsPanelKey == IntPtr.Zero || element.Pointer != _itemsPanelKey) return false;
+            if (!IsTrackedRaidScreenAlive()) return false;
+            if (!element.gameObject.activeSelf) return false; // genuinely inactive: let vanilla Close run
+            bool keepLoot = IsTabSwitchKeepLoot();
+            bool prevDispose = _inItemsPanelCloseDispose;
+            bool prevAny = _inItemsPanelDispose;
+            _inItemsPanelCloseDispose = keepLoot;
+            _inItemsPanelDispose = true;
+            try
+            {
+                // During a Gear <-> Health tab switch the loot panel's Close hook sees this scope and leaves
+                // an already shown corpse/container loot panel untouched (kept visible, nothing rebuilt).
+                element.UI.Dispose();
+            }
+            finally
+            {
+                _inItemsPanelCloseDispose = prevDispose;
+                _inItemsPanelDispose = prevAny;
+            }
+            MoveItemsPanelOffCanvas(element);
+            LogOnce("items-panel-fake-close", "keep-alive: ItemsPanel.Close deactivation skipped (root kept active + off-canvas, UI disposed)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("items-fake-close", ex);
+            return false;
+        }
+    }
+
+    private static void MoveItemsPanelOffCanvas(UIElement panel)
+    {
+        if (_itemsPanelMoved) return;
+        try
+        {
+            var tr = panel.transform;
+            _itemsPanelHomeLocalPos = tr.localPosition;
+            tr.localPosition = _itemsPanelHomeLocalPos + new Vector3(100000f, 0f, 0f);
+            _itemsPanelMoved = true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("items-offcanvas", ex);
+        }
+    }
+
+    private static void RestoreItemsPanelIfNeeded()
+    {
+        if (!_itemsPanelMoved) return;
+        var ip = _itemsPanelRef;
+        try
+        {
+            if (ip != null && ip.Pointer != IntPtr.Zero && ip.m_CachedPtr != IntPtr.Zero)
+                ip.transform.localPosition = _itemsPanelHomeLocalPos;
+        }
+        catch { }
+        _itemsPanelMoved = false;
+    }
+
+    /// <summary>Called from the ItemsPanel.Show prefix: present an active tracked panel as inactive to Show's guard.</summary>
+    internal static void BeginItemsPanelShow(ItemsPanel? panel)
+    {
+        try
+        {
+            if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+            if (_itemsPanelKey == IntPtr.Zero || panel.Pointer != _itemsPanelKey) return;
+            // Bring the kept-active ItemsPanel back on-canvas (it was moved off-canvas by TryFakeCloseItemsPanel
+            // when another top-level tab took over). Works for both the fake-inactive path and vanilla Show.
+            if (_itemsPanelMoved)
+            {
+                try { panel.transform.localPosition = _itemsPanelHomeLocalPos; }
+                catch (Exception ex) { NoteError("items-show-restore", ex); }
+                _itemsPanelMoved = false;
+            }
+            if (!_fakeActiveSelfHookOk) return;
+            if (!IsTrackedRaidScreenAlive()) return;
+            if (!panel.gameObject.activeSelf) return; // genuinely inactive (first open): vanilla guard runs normally
+            // Must be the GameObject pointer (get_activeSelf is called on panel.gameObject), not the component pointer.
+            _fakeInactiveItemsPanel = panel.gameObject.Pointer;
+            _fakeInactiveFrame = Time.frameCount;
+            LogOnce("items-panel-fake-inactive", "keep-alive: ItemsPanel root kept active; presenting inactive to Show");
+        }
+        catch (Exception ex)
+        {
+            NoteError("items-show-begin", ex);
+        }
+    }
+
+    internal static void EndItemsPanelShow()
+    {
+        _fakeInactiveItemsPanel = IntPtr.Zero;
+    }
+
+    internal static bool ShouldFakeInactiveActiveSelf(GameObject? obj)
+    {
+        if (_fakeInactiveItemsPanel == IntPtr.Zero) return false;
+        try
+        {
+            if (obj != null && obj.Pointer == _fakeInactiveItemsPanel)
+            {
+                LogOnce("items-panel-fake-hit", "keep-alive: ItemsPanel.Show guard presented inactive (get_activeSelf override hit)");
+                return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // ---- Top-level Gear <-> Health tab switch (shared ItemsPanel, keep loot panel visible) ----
+
+    private static bool TryGetInventoryTabKind(InventoryScreen screen, Tab? tab, out EInventoryTab kind)
+    {
+        kind = EInventoryTab.Unchanged;
+        if (tab == null || tab.Pointer == IntPtr.Zero) return false;
+        var dict = screen._tabDictionary;
+        if (dict == null) return false;
+        IntPtr ptr = tab.Pointer;
+        foreach (var pair in dict)
+        {
+            var t = pair.Value;
+            if (t != null && t.Pointer == ptr)
+            {
+                kind = pair.Key;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void ArmTabSwitchKeepLoot(string source)
+    {
+        _tabSwitchKeepLoot = true;
+        _tabSwitchKeepLootFrame = Time.frameCount;
+        LogOnce("tab-switch-keep-" + source, $"keep-alive: Gear/Health tab switch ({source}) - loot panel kept visible");
+    }
+
+    private static bool IsTabSwitchKeepLoot()
+    {
+        return _tabSwitchKeepLoot && Time.frameCount - _tabSwitchKeepLootFrame <= 5;
+    }
+
+    /// <summary>TabGroup.SelectionChangedHandler prefix: a click on the Health/Gear top-level tab while the other
+    /// one is selected switches the same ItemsPanel between the Gear and Health views.</summary>
+    internal static void OnTabGroupSelectionChanged(TabGroup? group, Tab? tab, bool isSelected)
+    {
+        if (!_enabled || !isSelected || group == null || tab == null || tab.Pointer == IntPtr.Zero) return;
+        try
+        {
+            if (!IsTrackedRaidScreenAlive()) return;
+            var screen = _screenRef;
+            if (screen == null || screen._tabs == null || screen._tabs.Pointer != group.Pointer) return;
+            var old = group._selectedTab;
+            if (old == null || old.Pointer == IntPtr.Zero) return;
+            if (old.Pointer == tab.Pointer) return;
+            if (!TryGetInventoryTabKind(screen, old, out var oldKind)) return;
+            if (!TryGetInventoryTabKind(screen, tab, out var newKind)) return;
+            if ((oldKind == EInventoryTab.Gear && newKind == EInventoryTab.Health) ||
+                (oldKind == EInventoryTab.Health && newKind == EInventoryTab.Gear))
+                ArmTabSwitchKeepLoot("selection");
+        }
+        catch (Exception ex)
+        {
+            NoteError("tab-selection", ex);
+        }
+    }
+
+    /// <summary>InventoryScreen.TrySwitchTab prefix: programmatic Gear <-> Health switch (e.g. ShowTab).</summary>
+    internal static void OnTrySwitchTab(InventoryScreen? screen, EInventoryTab tab)
+    {
+        if (!_enabled || screen == null || screen.Pointer == IntPtr.Zero) return;
+        try
+        {
+            if (!IsTrackedRaidScreenAlive() || screen.Pointer != _screenKey) return;
+            var cur = screen.CurrentTab;
+            if ((cur == EInventoryTab.Gear && tab == EInventoryTab.Health) ||
+                (cur == EInventoryTab.Health && tab == EInventoryTab.Gear))
+                ArmTabSwitchKeepLoot("switch-tab");
+        }
+        catch (Exception ex)
+        {
+            NoteError("try-switch-tab", ex);
+        }
+    }
+
+    // ---- ItemsPanel Quick Use bar keep-alive (raid only) ----
+
+    private static InventoryScreenQuickAccessPanel? GetTrackedQuickPanel()
+    {
+        var ip = _itemsPanelRef;
+        if (ip == null || ip.Pointer == IntPtr.Zero || ip.m_CachedPtr == IntPtr.Zero) return null;
+        var q = ip._quickUse;
+        if (q == null || q.Pointer == IntPtr.Zero || q.m_CachedPtr == IntPtr.Zero) return null;
+        return q;
+    }
+
+    private static bool IsTrackedQuickPanel(InventoryScreenQuickAccessPanel? qp)
+    {
+        if (qp == null || qp.Pointer == IntPtr.Zero || qp.m_CachedPtr == IntPtr.Zero) return false;
+        if (!IsTrackedRaidScreenAlive()) return false;
+        var t = GetTrackedQuickPanel();
+        if (t == null) return false;
+        return t.Pointer == qp.Pointer;
+    }
+
+    /// <summary>UIInputNode.Close prefix. UpdateEquipment closes the ItemsPanel's Quick Use bar before
+    /// re-showing it; skip that Close (which would dispose its UI and hide it) when the bar is kept shown.</summary>
+    internal static bool TrySkipQuickAccessInputClose(UIInputNode? node)
+    {
+        if (!_enabled || node is not InventoryScreenQuickAccessPanel qp) return false;
+        try
+        {
+            if (!_quickKept || !_quickShown) return false;
+            if (!IsTrackedQuickPanel(qp) || !qp.gameObject.activeSelf) return false;
+            LogOnce("quick-keep-inputclose", "keep-alive: QuickAccessPanel.Close skipped (panel kept shown)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("quick-inputclose", ex);
+            return false;
+        }
+    }
+
+    private static bool IsHudQuickPanel(InventoryScreenQuickAccessPanel? qp)
+    {
+        if (qp == null || qp.Pointer == IntPtr.Zero || qp.m_CachedPtr == IntPtr.Zero) return false;
+        return HudKeepAliveRuntime.IsHudChild(qp);
+    }
+
+    private static void TickHudQuickKeep()
+    {
+        if (!_hudQuickMoved) return;
+        try
+        {
+            var q = _hudQuickRef;
+            if (q == null || q.Pointer == IntPtr.Zero || q.m_CachedPtr == IntPtr.Zero)
+            {
+                _hudQuickMoved = false;
+                _hudQuickKept = false;
+                _hudQuickRef = null;
+                return;
+            }
+            if (!q.gameObject.activeSelf) return;
+            var target = _hudQuickHomePos + new Vector3(100000f, 0f, 0f);
+            if ((q.transform.localPosition - target).sqrMagnitude > 1f)
+            {
+                q.transform.localPosition = target;
+                LogOnce("hud-quick-rehide", "keep-alive: HUD QuickAccessPanel re-moved off-canvas (position reset)");
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>InventoryScreenQuickAccessPanel.Show(4) prefix: skip the rebuild when the panel was kept shown
+    /// (ItemsPanel Quick Use bar) or parked off-canvas (HUD QuickAccessPanel, restored here).</summary>
+    internal static bool TrySkipQuickAccessShow(InventoryScreenQuickAccessPanel? qp)
+    {
+        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (IsTrackedQuickPanel(qp))
+            {
+                if (!_quickKept || !_quickShown) return false;
+                if (!qp.gameObject.activeSelf) return false;
+                _quickKept = false;
+                LogOnce("quick-keep-show", "keep-alive: QuickAccessPanel.Show skipped (panel already shown & kept)");
+                return true;
+            }
+            if (IsHudQuickPanel(qp))
+            {
+                if (!_hudQuickKept) return false;
+                _hudQuickKept = false;
+                if (_hudQuickMoved)
+                {
+                    try { qp.transform.localPosition = _hudQuickHomePos; }
+                    catch (Exception ex) { NoteError("hud-quick-show-move", ex); }
+                    _hudQuickMoved = false;
+                }
+                LogOnce("hud-quick-keep-show", "keep-alive: HUD QuickAccessPanel.Show skipped (restored on-canvas)");
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("quick-show-skip", ex);
+            return false;
+        }
+    }
+
+    internal static void OnQuickAccessShowFinished(InventoryScreenQuickAccessPanel? qp)
+    {
+        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return;
+        try
+        {
+            if (IsTrackedQuickPanel(qp))
+            {
+                _quickShown = true;
+                _quickKept = false;
+                return;
+            }
+            if (IsHudQuickPanel(qp))
+            {
+                _hudQuickKept = false;
+                _hudQuickMoved = false;
+                _hudQuickRef = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("quick-show-post", ex);
+        }
+    }
+
+    /// <summary>InventoryScreenQuickAccessPanel.Hide prefix. For the ItemsPanel Quick Use bar: Hide is invoked
+    /// by the registered ItemsPanel.UI disposable while our fake ItemsPanel.Close disposes its UI; skip it so
+    /// the bar stays shown/active inside the kept ItemsPanel and its UI/subscriptions stay alive. For the
+    /// HUD's QuickAccessPanel: move the panel root off-canvas instead of hiding/disposing it.</summary>
+    internal static bool TrySkipQuickAccessHide(InventoryScreenQuickAccessPanel? qp)
+    {
+        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (IsTrackedQuickPanel(qp))
+            {
+                if (_inItemsPanelDispose && _quickShown && qp.gameObject.activeSelf)
+                {
+                    _quickKept = true;
+                    _quickKeptFrame = Time.frameCount;
+                    LogOnce("quick-keep-hide", "keep-alive: QuickAccessPanel.Hide skipped (panel kept shown, ItemsPanel disposed)");
+                    return true;
+                }
+                _quickShown = false;
+                _quickKept = false;
+                return false;
+            }
+            if (IsHudQuickPanel(qp))
+            {
+                if (!_hudQuickMoved)
+                {
+                    try
+                    {
+                        var tr = qp.transform;
+                        _hudQuickHomePos = tr.localPosition;
+                        tr.localPosition = _hudQuickHomePos + new Vector3(100000f, 0f, 0f);
+                        _hudQuickMoved = true;
+                        _hudQuickRef = qp;
+                    }
+                    catch (Exception ex)
+                    {
+                        NoteError("hud-quick-hide-move", ex);
+                        return false;
+                    }
+                }
+                _hudQuickKept = true;
+                LogOnce("hud-quick-keep-hide", "keep-alive: HUD QuickAccessPanel hidden off-canvas instead of Hide");
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("quick-hide-keep", ex);
+            return false;
+        }
+    }
+
+    internal static bool TrySkipQuickAccessAnimatedHide(InventoryScreenQuickAccessPanel? qp)
+    {
+        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (IsHudQuickPanel(qp))
+            {
+                // AnimatedHide(0) follows Hide in BattleUIScreen.UpdatePanelsVisibility(false): skip it while parked.
+                if (_hudQuickKept) return true;
+                return false;
+            }
+            if (IsTrackedQuickPanel(qp))
+            {
+                _quickShown = false;
+                _quickKept = false;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("quick-anim-hide", ex);
+            return false;
+        }
+    }
+
+    // ---- Player Health panels keep-alive across tab switches (raid ItemsPanel Health tab) ----
+
+    private static bool IsAliveComp(Component? c)
+    {
+        return c != null && c.Pointer != IntPtr.Zero && c.m_CachedPtr != IntPtr.Zero;
+    }
+
+    private static void RestoreAuxPanelsIfNeeded()
+    {
+        if (_healthParamsMoved)
+        {
+            try { if (IsAliveComp(_healthParamsRef)) _healthParamsRef!.transform.localPosition = _healthParamsHome; } catch { }
+            _healthParamsMoved = false;
+        }
+        if (_healthPanelMoved)
+        {
+            try { if (IsAliveComp(_healthPanelRef)) _healthPanelRef!.transform.localPosition = _healthPanelHome; } catch { }
+            _healthPanelMoved = false;
+        }
+        if (_hudQuickMoved)
+        {
+            try { if (IsAliveComp(_hudQuickRef)) _hudQuickRef!.transform.localPosition = _hudQuickHomePos; } catch { }
+            _hudQuickMoved = false;
+        }
+    }
+
+    internal static bool TrySkipPlayerHealthParamsClose(UIElement? element)
+    {
+        if (!_enabled || element is not HealthParametersPanel hp) return false;
+        try
+        {
+            if (!IsTrackedRaidScreenAlive()) return false;
+            var ip = _itemsPanelRef;
+            if (ip == null || ip._healthParametersPanel == null || ip._healthParametersPanel.Pointer != hp.Pointer) return false;
+            if (!_healthParamsAlive || !IsAliveComp(hp)) { _healthParamsAlive = false; return false; }
+            if (!_healthParamsMoved)
+            {
+                if (hp.gameObject.activeSelf)
+                {
+                    var tr = hp.transform;
+                    _healthParamsHome = tr.localPosition;
+                    tr.localPosition = _healthParamsHome + new Vector3(100000f, 0f, 0f);
+                }
+                _healthParamsMoved = true;
+                _healthParamsKey = hp.Pointer;
+                _healthParamsRef = hp;
+                LogOnce("keep-healthparams-offcanvas", "keep-alive: player HealthParametersPanel hidden off-canvas instead of Close");
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("keep-healthparams-close", ex);
+            return false;
+        }
+    }
+
+    internal static bool TrySkipPlayerHealthParamsShow(HealthParametersPanel? hp)
+    {
+        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (hp.Pointer != _healthParamsKey || !_healthParamsAlive || !_healthParamsMoved) return false;
+            if (!IsTrackedRaidScreenAlive() || !IsAliveComp(hp)) return false;
+            try { hp.transform.localPosition = _healthParamsHome; } catch (Exception ex) { NoteError("keep-healthparams-show-move", ex); }
+            try { if (!hp.gameObject.activeSelf) hp.gameObject.SetActive(true); } catch { }
+            _healthParamsMoved = false;
+            LogOnce("keep-healthparams-show", "keep-alive: player HealthParametersPanel.Show skipped (restored on-canvas)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("keep-healthparams-show", ex);
+            return false;
+        }
+    }
+
+    internal static void OnHealthParamsShowFinished(HealthParametersPanel? hp)
+    {
+        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return;
+        try
+        {
+            var ip = _itemsPanelRef;
+            if (ip == null || ip._healthParametersPanel == null || ip._healthParametersPanel.Pointer != hp.Pointer) return;
+            _healthParamsKey = hp.Pointer;
+            _healthParamsRef = hp;
+            _healthParamsAlive = true;
+            _healthParamsMoved = false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("healthparams-show-post", ex);
+        }
+    }
+
+    internal static bool TrySkipPlayerHealthPanelClose(UIElement? element)
+    {
+        if (!_enabled || element is not InventoryScreenHealthPanel hp) return false;
+        try
+        {
+            if (!IsTrackedRaidScreenAlive()) return false;
+            var ip = _itemsPanelRef;
+            if (ip == null || ip._healthPanel == null || ip._healthPanel.Pointer != hp.Pointer) return false;
+            if (!_healthPanelAlive || !IsAliveComp(hp)) { _healthPanelAlive = false; return false; }
+            if (!_healthPanelMoved)
+            {
+                if (hp.gameObject.activeSelf)
+                {
+                    var tr = hp.transform;
+                    _healthPanelHome = tr.localPosition;
+                    tr.localPosition = _healthPanelHome + new Vector3(100000f, 0f, 0f);
+                }
+                _healthPanelMoved = true;
+                _healthPanelKey = hp.Pointer;
+                _healthPanelRef = hp;
+                LogOnce("keep-healthpanel-offcanvas", "keep-alive: player InventoryScreenHealthPanel hidden off-canvas instead of Close");
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("keep-healthpanel-close", ex);
+            return false;
+        }
+    }
+
+    internal static bool TrySkipPlayerHealthPanelShow(InventoryScreenHealthPanel? hp)
+    {
+        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (hp.Pointer != _healthPanelKey || !_healthPanelAlive || !_healthPanelMoved) return false;
+            if (!IsTrackedRaidScreenAlive() || !IsAliveComp(hp)) return false;
+            try { hp.transform.localPosition = _healthPanelHome; } catch (Exception ex) { NoteError("keep-healthpanel-show-move", ex); }
+            try { if (!hp.gameObject.activeSelf) hp.gameObject.SetActive(true); } catch { }
+            _healthPanelMoved = false;
+            LogOnce("keep-healthpanel-show", "keep-alive: player InventoryScreenHealthPanel.Show skipped (restored on-canvas)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("keep-healthpanel-show", ex);
+            return false;
+        }
+    }
+
+    internal static void OnHealthPanelShowFinished(InventoryScreenHealthPanel? hp)
+    {
+        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return;
+        try
+        {
+            var ip = _itemsPanelRef;
+            if (ip == null || ip._healthPanel == null || ip._healthPanel.Pointer != hp.Pointer) return;
+            _healthPanelKey = hp.Pointer;
+            _healthPanelRef = hp;
+            _healthPanelAlive = true;
+            _healthPanelMoved = false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("healthpanel-show-post", ex);
+        }
     }
 
     /// <summary>
@@ -861,6 +1736,108 @@ internal static class ContainersPoolRuntime
         }
     }
 
+    /// <summary>
+    /// Keeps the corpse ComplexStashPanel's own ContainersPanel active across corpse opens: Close only
+    /// disposes its UI (slot views are already reclaimed to the pool by ReclaimNonPlayerContainers) and
+    /// skips SetActive(false), so the next ContainersPanel.Show hits the cheaper active-root path.
+    /// </summary>
+    internal static bool TryKeepCorpseContainersActive(ContainersPanel? panel)
+    {
+        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            var cp = _complexPanelRef;
+            if (_complexPanelKey == IntPtr.Zero || cp == null || cp.Pointer != _complexPanelKey || !IsTrackedRaidScreenAlive()) return false;
+            if (cp._containersPanel == null || cp._containersPanel.Pointer != panel.Pointer) return false;
+            if (!panel.gameObject.activeSelf) return false;
+            panel.UI.Dispose();
+            LogOnce("corpse-containers-keep-active", "keep-alive: corpse ContainersPanel.Close deactivation skipped (root kept active, UI disposed)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("corpse-containers-keep", ex);
+            return false;
+        }
+    }
+
+    // ---- Container loot (SimpleStashPanel) keep across Gear <-> Health tab switch ----
+
+    /// <summary>SimpleStashPanel.Show prefix hook. Skipped when this is the raid ItemsPanel's container loot
+    /// panel kept visible across a Gear <-> Health top-level tab switch.</summary>
+    internal static bool TrySkipSimpleStashShow(SimpleStashPanel? panel, CompoundItem? item)
+    {
+        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (!_simpleKeptForTabSwitch || !_simpleLootShown || !IsTrackedRaidScreenAlive()) return false;
+            if (_simpleLootPanelKey == IntPtr.Zero || panel.Pointer != _simpleLootPanelKey) return false;
+            _simpleKeptForTabSwitch = false;
+            if (!panel.gameObject.activeSelf) return false;
+            if (item == null || item.Pointer == IntPtr.Zero || item.Pointer != _simpleLootItemKey) return false;
+            var ip = _itemsPanelRef;
+            if (ip == null || ip._simpleStashPanel == null || ip._simpleStashPanel.Pointer != panel.Pointer) return false;
+            if (panel._item == null || panel._item.Pointer != item.Pointer) return false;
+            LogOnce("simple-tabswitch-show-skip", "loot: kept container loot panel across Gear/Health tab switch (SimpleStashPanel.Show skipped)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("simple-show-skip", ex);
+            return false;
+        }
+    }
+
+    internal static void OnSimpleStashShowFinished(SimpleStashPanel? panel, CompoundItem? item)
+    {
+        try
+        {
+            if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+            if (!IsTrackedRaidScreenAlive()) return;
+            var ip = _itemsPanelRef;
+            if (ip == null || ip._simpleStashPanel == null || ip._simpleStashPanel.Pointer != panel.Pointer) return;
+            _simpleLootShown = true;
+            _simpleLootPanelKey = panel.Pointer;
+            _simpleLootItemKey = item != null ? item.Pointer : IntPtr.Zero;
+            _simpleKeptForTabSwitch = false;
+            if (_tabSwitchKeepLoot) _tabSwitchKeepLoot = false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("simple-show-post", ex);
+        }
+    }
+
+    /// <summary>SimpleStashPanel.Close prefix hook. Skipped inside the kept ItemsPanel close when the loot
+    /// container panel is already shown and a Gear <-> Health tab switch is in progress.</summary>
+    internal static bool TryKeepSimpleStashOnClose(SimpleStashPanel? panel)
+    {
+        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (_simpleLootPanelKey != IntPtr.Zero && panel.Pointer == _simpleLootPanelKey)
+            {
+                if (_inItemsPanelCloseDispose && IsTabSwitchKeepLoot() && _simpleLootShown && IsTrackedRaidScreenAlive()
+                    && panel.gameObject.activeSelf)
+                {
+                    _simpleKeptForTabSwitch = true;
+                    _simpleKeptFrame = Time.frameCount;
+                    LogOnce("simple-tabswitch-keep", "loot: SimpleStashPanel.Close skipped across Gear/Health tab switch (kept visible)");
+                    return true;
+                }
+                _simpleLootShown = false;
+                _simpleLootItemKey = IntPtr.Zero;
+                _simpleKeptForTabSwitch = false;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("simple-close-keep", ex);
+            return false;
+        }
+    }
+
     // ---- Corpse ComplexStashPanel EquipmentTab clone keep-alive (raid only) ----
 
     private static bool IsTrackedRaidScreenAlive()
@@ -871,6 +1848,35 @@ internal static class ContainersPoolRuntime
     private static bool IsAliveTab(EquipmentTab? tab)
     {
         return tab != null && tab.Pointer != IntPtr.Zero && tab.m_CachedPtr != IntPtr.Zero;
+    }
+
+    private static void RestoreComplexPanelIfNeeded()
+    {
+        if (!_complexPanelMoved) return;
+        var p = _complexPanelRef;
+        try
+        {
+            if (p != null && p.Pointer != IntPtr.Zero && p.m_CachedPtr != IntPtr.Zero && p._complexPanel != null)
+                p._complexPanel.transform.localPosition = _complexPanelHomeLocalPos;
+        }
+        catch { }
+        _complexPanelMoved = false;
+    }
+
+    /// <summary>Called before ComplexStashPanel.Show (both fast path and native fallback): if our custom
+    /// Close hid the complex panel off-canvas, restore it first.</summary>
+    internal static void OnComplexStashShowEnter(ComplexStashPanel? panel)
+    {
+        try
+        {
+            if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+            if (_complexPanelKey == IntPtr.Zero || panel.Pointer != _complexPanelKey) return;
+            if (!_complexPanelMoved) return;
+            if (panel._complexPanel == null) { _complexPanelMoved = false; return; }
+            panel._complexPanel.transform.localPosition = _complexPanelHomeLocalPos;
+            _complexPanelMoved = false;
+        }
+        catch (Exception ex) { NoteError("complex-show-enter", ex); }
     }
 
     /// <summary>
@@ -887,6 +1893,24 @@ internal static class ContainersPoolRuntime
         {
             if (!IsTrackedRaidScreenAlive()) { LogOnce("corpse-miss-screen", "corpse: reuse miss (raid screen not alive)"); return false; }
             if (_complexPanelKey != panel.Pointer) { LogOnce("corpse-miss-key", $"corpse: reuse miss (panel key changed 0x{_complexPanelKey.ToInt64() & 0xFFFFFF:X} -> 0x{panel.Pointer.ToInt64() & 0xFFFFFF:X})"); return false; }
+
+            // Gear <-> Health top-level tab switch: the same corpse loot panel stayed displayed because the
+            // preceding ComplexStashPanel.Close (and UnConfigure) was skipped; skip this Show as well so the
+            // panel is neither rebuilt nor shown twice (which duplicated container slot views).
+            if (_complexKeptForTabSwitch && _complexPanelKey == panel.Pointer && IsTrackedRaidScreenAlive())
+            {
+                _complexKeptForTabSwitch = false;
+                if (panel.gameObject.activeSelf && _complexPanelShown && !_complexPanelMoved
+                    && panel._complexPanel != null && panel._complexPanel.activeSelf
+                    && panel._equipment != null && panel._equipmentContext != null
+                    && panel._inventoryController != null && panel._itemUiContext != null
+                    && panel._containersPanel != null && IsAliveTab(_corpseTab))
+                {
+                    LogOnce("corpse-tabswitch-show-skip", "corpse: kept loot panel across Gear/Health tab switch (ComplexStashPanel.Show skipped)");
+                    return true;
+                }
+            }
+
             var tab = _corpseTab;
             if (!IsAliveTab(tab)) { LogOnce("corpse-miss-tab", "corpse: reuse miss (kept tab not alive)"); return false; }
             var fieldTab = panel._equipmentPanel;
@@ -899,6 +1923,11 @@ internal static class ContainersPoolRuntime
             }
             if (inventoryController == null || equipmentContext == null || equipment == null || itemUiContext == null) { LogOnce("corpse-miss-args", "corpse: reuse miss (null argument)"); return false; }
 
+            if (_complexPanelMoved)
+            {
+                panel._complexPanel.transform.localPosition = _complexPanelHomeLocalPos;
+                _complexPanelMoved = false;
+            }
             panel._equipmentPanel = tab;
             panel._inventoryController = inventoryController;
             panel._equipmentContext = equipmentContext;
@@ -946,10 +1975,40 @@ internal static class ContainersPoolRuntime
             _complexPanelRef = panel;
             _corpseTab = tab;
             _corpsePrewarmPending = false;
+            _complexPanelMoved = false;
+            _complexPanelShown = true;
+            _complexKeptForTabSwitch = false;
+            if (_tabSwitchKeepLoot) _tabSwitchKeepLoot = false;
         }
         catch (Exception ex)
         {
             NoteError("complex-show-post", ex);
+        }
+    }
+
+    /// <summary>
+    /// ComplexStashPanel.UnConfigure prefix hook. ItemsPanel.Show registers ComplexStashPanel.UnConfigure
+    /// as a separate disposable on ItemsPanel.UI; ItemsPanel.UI.Dispose therefore nulls the panel's refs
+    /// even when ComplexStashPanel.Close is skipped. Keep the refs intact during a Gear <-> Health tab
+    /// switch so the kept loot panel stays fully configured and its re-Show can be skipped.
+    /// </summary>
+    internal static bool TrySkipComplexUnConfigure(ComplexStashPanel? panel)
+    {
+        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (!_inItemsPanelCloseDispose) return false;
+            if (!_complexKeptForTabSwitch && !IsTabSwitchKeepLoot()) return false;
+            if (_complexPanelKey == IntPtr.Zero || panel.Pointer != _complexPanelKey) return false;
+            if (!_complexPanelShown || _complexPanelMoved || !IsTrackedRaidScreenAlive()) return false;
+            if (panel._equipment == null || panel._equipmentContext == null || panel._inventoryController == null || panel._itemUiContext == null) return false;
+            LogOnce("corpse-tabswitch-unconfigure-skip", "corpse: ComplexStashPanel.UnConfigure skipped across Gear/Health tab switch (refs kept)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("complex-unconfigure-skip", ex);
+            return false;
         }
     }
 
@@ -967,14 +2026,46 @@ internal static class ContainersPoolRuntime
             var tab = _corpseTab;
             if (!IsAliveTab(tab) || panel._equipmentPanel != tab || !IsTrackedRaidScreenAlive())
             {
+                if (_complexPanelMoved && panel._complexPanel != null)
+                {
+                    try { panel._complexPanel.transform.localPosition = _complexPanelHomeLocalPos; } catch { }
+                }
+                _complexPanelMoved = false;
                 _complexPanelKey = IntPtr.Zero;
                 _complexPanelRef = null;
                 _corpseTab = null;
                 _corpsePrewarmPending = false;
+                _complexPanelShown = false;
+                _complexKeptForTabSwitch = false;
                 return false;
             }
 
-            try { if (panel._complexPanel != null && panel._complexPanel.activeSelf) panel._complexPanel.SetActive(false); }
+            // Gear <-> Health top-level tab switch: the loot panel stays on screen inside the same
+            // ItemsPanel, so leave it fully intact (no off-canvas move, no tab.Hide, no ContainersPanel
+            // close/reclaim, no UI.Dispose). The UnConfigure disposable is skipped too, and the
+            // ItemsPanel.Show for the other tab skips its re-Show.
+            if (_inItemsPanelCloseDispose && IsTabSwitchKeepLoot() && _complexPanelShown && !_complexPanelMoved
+                && panel.gameObject.activeSelf && panel._complexPanel != null && panel._complexPanel.activeSelf)
+            {
+                _complexKeptForTabSwitch = true;
+                _complexKeptFrame = Time.frameCount;
+                LogOnce("corpse-tabswitch-keep", "corpse: ComplexStashPanel.Close skipped across Gear/Health tab switch (kept visible)");
+                return true;
+            }
+
+            try
+            {
+                // Hide the whole complex loot panel off-canvas instead of deactivating it, and keep the root
+                // active: the next corpse Show then avoids Complex Loot Panel / Containers Scrollview
+                // SetActive(true) (~1.5-2 + ~3.8 ms) and the associated OnEnable canvas re-dirty.
+                if (!_complexPanelMoved && panel._complexPanel != null)
+                {
+                    var tr = panel._complexPanel.transform;
+                    _complexPanelHomeLocalPos = tr.localPosition;
+                    tr.localPosition = _complexPanelHomeLocalPos + new Vector3(100000f, 0f, 0f);
+                    _complexPanelMoved = true;
+                }
+            }
             catch (Exception ex) { NoteError("corpse-close-complex", ex); }
             try { tab!.Hide(); }
             catch (Exception ex) { NoteError("corpse-close-tabhide", ex); }
@@ -982,8 +2073,8 @@ internal static class ContainersPoolRuntime
             catch (Exception ex) { NoteError("corpse-close-containers", ex); }
             try { panel.UI.Dispose(); }
             catch (Exception ex) { NoteError("corpse-close-ui", ex); }
-            try { panel.gameObject.SetActive(false); }
-            catch (Exception ex) { NoteError("corpse-close-root", ex); }
+            _complexPanelShown = false;
+            _complexKeptForTabSwitch = false;
             LogOnce("corpse-tab-keep-close", "corpse: ComplexStashPanel.Close replaced (EquipmentTab clone kept alive)");
             return true; // handled: skip vanilla Close (which would DestroyImmediate the clone and null the field)
         }
@@ -1531,6 +2622,188 @@ internal static class ContainersPoolRuntime
         }
     }
 
+    // ---- ContainedGridsView pooling (SearchableItemView grid layouts) ----
+
+    private static void ClearGridPool(bool destroy)
+    {
+        if (destroy)
+        {
+            foreach (var list in GridPool.Values)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var v = list[i];
+                    try { if (v != null && v.Pointer != IntPtr.Zero && v.m_CachedPtr != IntPtr.Zero) UnityEngine.Object.Destroy(v.gameObject); } catch { }
+                }
+            }
+        }
+        GridPool.Clear();
+        GridKeys.Clear();
+    }
+
+    private static string? ComputeGridPoolKey(Item? item, ContainedGridsView? template)
+    {
+        try
+        {
+            if (item != null)
+            {
+                // Same lookup as ContainedGridsView.CreateGrids: the prefab is chosen by the item's
+                // GridLayoutComponent template layout name ("UI/Rig Layouts/<LayoutName>").
+                GridLayoutComponent? glc = null;
+                try { glc = item.GetItemComponent<GridLayoutComponent>(); } catch (Exception ex) { NoteError("grid-key-comp", ex); return null; }
+                if (glc != null && glc.Template != null)
+                {
+                    string name = glc.Template.LayoutName;
+                    if (!string.IsNullOrEmpty(name)) return "L:" + name;
+                }
+            }
+            if (template != null && template.Pointer != IntPtr.Zero)
+                return "T:" + template.Pointer.ToInt64().ToString("X");
+        }
+        catch (Exception ex)
+        {
+            NoteError("grid-key", ex);
+        }
+        return null;
+    }
+
+    private static bool AddGridToPool(string key, ContainedGridsView view)
+    {
+        int total = 0;
+        foreach (var pair in GridPool) total += pair.Value.Count;
+        if (total >= GridPoolMaxTotal) return false;
+        if (!GridPool.TryGetValue(key, out var list))
+        {
+            list = new List<ContainedGridsView>();
+            GridPool[key] = list;
+        }
+        if (list.Count >= GridPoolMaxPerKey) return false;
+        list.Add(view);
+        return true;
+    }
+
+    private static bool TryTakePooledGrid(string key, out ContainedGridsView view)
+    {
+        view = null!;
+        if (!GridPool.TryGetValue(key, out var list)) return false;
+        while (list.Count > 0)
+        {
+            int last = list.Count - 1;
+            var candidate = list[last];
+            list.RemoveAt(last);
+            if (candidate == null || candidate.Pointer == IntPtr.Zero || candidate.m_CachedPtr == IntPtr.Zero) continue;
+            view = candidate;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>ContainedGridsView.CreateGrids prefix hook: reuse a pooled layout instance for the same
+    /// layout template instead of Object.Instantiate (~1.4 ms per call, ~7.6 ms first open).</summary>
+    internal static void EnableGridPool(bool enabled)
+    {
+        _gridPoolOk = enabled;
+    }
+
+    internal static bool TryTakePooledGridForCreateGrids(Item? item, ContainedGridsView? template, ref ContainedGridsView result, out string? state)
+    {
+        state = null;
+        if (!_enabled || !_gridPoolOk) return false;
+        try
+        {
+            string? key = ComputeGridPoolKey(item, template);
+            if (key == null) return false;
+            if (TryTakePooledGrid(key, out var pooled))
+            {
+                result = pooled;
+                state = "P";
+                GridKeys[pooled.Pointer] = key; // keep the view recyclable after this Show
+                LogOnce("grid-pool-reuse", $"grid-pool: reused ContainedGridsView ({key}) instead of Instantiate");
+                return true; // skip original
+            }
+            state = "K" + key;
+        }
+        catch (Exception ex)
+        {
+            NoteError("grid-pool-take", ex);
+            state = null;
+        }
+        return false;
+    }
+
+    internal static void RememberCreatedGrids(ContainedGridsView? result, string? state)
+    {
+        if (!_enabled || !_gridPoolOk || result == null || result.Pointer == IntPtr.Zero || state == null) return;
+        if (state.Length < 2 || state[0] != 'K') return;
+        try
+        {
+            if (GridKeys.Count > 256) GridKeys.Clear();
+            GridKeys[result.Pointer] = state.Substring(1);
+        }
+        catch (Exception ex) { NoteError("grid-pool-remember", ex); }
+    }
+
+    /// <summary>SearchableItemView Show cleanup lambda prefix: normally UIElement.Close(oldGrids) +
+    /// Object.Destroy(oldGrids). Park the view in the pool instead and skip the destroy.</summary>
+    internal static bool TryRecycleGridsForCleanup(SearchableItemView.__c__DisplayClass12_0? display)
+    {
+        if (!_enabled || !_gridPoolOk || display == null) return false;
+        try
+        {
+            var grids = display.containedGridsView;
+            if (grids == null || grids.Pointer == IntPtr.Zero || grids.m_CachedPtr == IntPtr.Zero) return false;
+            if (!GridKeys.TryGetValue(grids.Pointer, out var key)) return false;
+            GridKeys.Remove(grids.Pointer);
+
+            var owner = display.__4__this;
+            // Make sure child grid/slot views are fully closed (releases their item views & subscriptions)
+            // before parking the layout; both Close() implementations are idempotent.
+            try
+            {
+                var gvs = grids.GridViews;
+                if (gvs != null)
+                {
+                    for (int i = 0; i < gvs.Length; i++)
+                    {
+                        var gv = gvs[i];
+                        if (gv != null && gv.Pointer != IntPtr.Zero && gv.m_CachedPtr != IntPtr.Zero && gv.Grid != null) gv.Close();
+                    }
+                }
+                var svs = grids.SlotViews;
+                if (svs != null)
+                {
+                    for (int i = 0; i < svs.Length; i++)
+                    {
+                        var sv = svs[i];
+                        if (sv != null && sv.Pointer != IntPtr.Zero && sv.m_CachedPtr != IntPtr.Zero && sv._isOpen) sv.Close();
+                    }
+                }
+            }
+            catch (Exception ex) { NoteError("grid-pool-children", ex); }
+            try { if (grids.UI != null) grids.UI.Dispose(); } catch (Exception ex) { NoteError("grid-pool-ui", ex); }
+            try { if (grids.gameObject.activeSelf) grids.gameObject.SetActive(false); } catch (Exception ex) { NoteError("grid-pool-off", ex); }
+            try { grids.transform.SetParent(null, false); } catch (Exception ex) { NoteError("grid-pool-parent", ex); }
+            if (owner != null)
+            {
+                try { owner._containedGridsView = null!; } catch { }
+            }
+            if (AddGridToPool(key, grids))
+            {
+                LogOnce("grid-pool-recycle", $"grid-pool: recycled ContainedGridsView (keys={GridKeys.Count})");
+            }
+            else
+            {
+                try { UnityEngine.Object.Destroy(grids.gameObject); } catch { }
+            }
+            return true; // skip vanilla Close + Destroy
+        }
+        catch (Exception ex)
+        {
+            NoteError("grid-pool-cleanup", ex);
+            return false;
+        }
+    }
+
     private static bool IsAlive(SlotView? view)
     {
         return view != null && view.Pointer != IntPtr.Zero && view.m_CachedPtr != IntPtr.Zero;
@@ -1542,18 +2815,41 @@ internal static class ContainersPoolRuntime
         catch (Exception ex) { LogOnce("view-close", $"SlotView.Close failed: {ex.GetType().Name}: {ex.Message}"); }
     }
 
+#if TSB_PROFILING
+    private static bool _profilingActive;
+
+    internal static void SetProfilingActive(bool active)
+    {
+        _profilingActive = active;
+    }
+
+    internal static bool ProfilingActive => _profilingActive;
+#endif
+
+    [System.Diagnostics.Conditional("TSB_PROFILING")]
     internal static void LogNote(string context, string message)
     {
+#if TSB_PROFILING
+        if (!_profilingActive) return;
         _log?.LogInfo($"[Tushonka-Stutter-Begone] {context}: {message}");
+#endif
     }
 
+    [System.Diagnostics.Conditional("TSB_PROFILING")]
     internal static void LogInfo(string message)
     {
+#if TSB_PROFILING
+        if (!_profilingActive) return;
         _log?.LogInfo($"[Tushonka-Stutter-Begone] {message}");
+#endif
     }
 
+    [System.Diagnostics.Conditional("TSB_PROFILING")]
     internal static void LogOnce(string key, string message)
     {
+#if TSB_PROFILING
+        if (!_profilingActive) return;
         if (Logged.Add(key)) _log?.LogWarning($"[Tushonka-Stutter-Begone] {message}");
+#endif
     }
 }

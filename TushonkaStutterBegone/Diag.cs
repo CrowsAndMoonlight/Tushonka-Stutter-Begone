@@ -1,0 +1,251 @@
+using System.Diagnostics;
+using System.Reflection;
+using EFT.InventoryLogic;
+using EFT.UI;
+using EFT.UI.DragAndDrop;
+using HarmonyLib;
+using UnityEngine;
+
+namespace TushonkaStutterBegone;
+
+/// <summary>
+/// Development-only diagnostics (compiled only with -p:Profiling=true; excluded from release builds).
+/// </summary>
+internal static class Diag
+{
+    private static readonly Dictionary<string, double> MinMs = new();
+
+    internal static void Register(Harmony harmony, Dictionary<string, string> statuses)
+    {
+        Timed(harmony, statuses, "ComplexStashPanel.Show", M(typeof(ComplexStashPanel), "Show", 6), nameof(PostComplexShow));
+        Timed(harmony, statuses, "ComplexStashPanel.Close", M(typeof(ComplexStashPanel), "Close", 0), nameof(PostComplexClose));
+        Timed(harmony, statuses, "SimpleStashPanel.Show", M(typeof(SimpleStashPanel), "Show", -1), nameof(PostSimpleShow));
+        Timed(harmony, statuses, "SimpleStashPanel.Close", M(typeof(SimpleStashPanel), "Close", 0), nameof(PostSimpleClose));
+        Timed(harmony, statuses, "EquipmentTab.Show", M(typeof(EquipmentTab), "Show", -1), nameof(PostEquipShow));
+        Timed(harmony, statuses, "EquipmentTab.Hide", M(typeof(EquipmentTab), "Hide", 0), nameof(PostEquipHide));
+        Timed(harmony, statuses, "ContainersPanel.Show", M(typeof(ContainersPanel), "Show", 6), nameof(PostContainersShow));
+        Timed(harmony, statuses, "ContainersPanel.Close", M(typeof(ContainersPanel), "Close", 0), nameof(PostContainersClose));
+
+        // Inner content pipeline (corpse containers / EquipmentTab / loot grid).
+        Timed(harmony, statuses, "SearchableItemView.Show", M(typeof(SearchableItemView), "Show", 5), nameof(PostSearchableItemShow), 0.2);
+        Timed(harmony, statuses, "ContainedGridsView.CreateGrids", M(typeof(ContainedGridsView), "CreateGrids", 2), nameof(PostCreateGrids), 0.2);
+        Timed(harmony, statuses, "ContainedGridsView.Show", M(typeof(ContainedGridsView), "Show", 6), nameof(PostContainedGridsShow), 0.2);
+        Timed(harmony, statuses, "TemplatedGridsView.Show", M(typeof(TemplatedGridsView), "Show", 6), nameof(PostTemplatedGridsShow), 0.2);
+        Timed(harmony, statuses, "GridView.Show", M(typeof(GridView), "Show", 6), nameof(PostGridViewShow), 0.2);
+        Timed(harmony, statuses, "SearchableView.Show", M(typeof(SearchableView), "Show", 2), nameof(PostSearchableViewShow), 0.2);
+        Timed(harmony, statuses, "SearchableSlotView.CreateSlots", M(typeof(SearchableSlotView), "CreateSlots", 1), nameof(PostCreateSlots), 0.2);
+        Timed(harmony, statuses, "SlotView.Show", M(typeof(SlotView), "Show", 7), nameof(PostSlotViewShow), 0.2);
+        Timed(harmony, statuses, "SlotView.CreateItemViewKernel", M(typeof(SlotView), "CreateItemViewKernel", 2), nameof(PostSlotKernel), 0.15);
+        Timed(harmony, statuses, "SlotView.CreateItemView", M(typeof(SlotView), "CreateItemView", 2), nameof(PostSlotCreateItemView), 0.15);
+        Timed(harmony, statuses, "SlotView.SetSlotGraphics", M(typeof(SlotView), "SetSlotGraphics", 2), nameof(PostSlotGraphics), 0.10);
+        Timed(harmony, statuses, "SlotViewHeader.Show", M(typeof(SlotViewHeader), "Show", 2), nameof(PostSlotHeaderShow), 0.10);
+
+        // Canvas rebuild pass (PlayerUpdateCanvases / Canvas.ForceUpdateCanvases entry).
+        Timed(harmony, statuses, "CanvasUpdateRegistry.PerformUpdate", M(typeof(UnityEngine.UI.CanvasUpdateRegistry), "PerformUpdate", 0), nameof(PostCanvasUpdate), 1.2);
+
+        // Other per-frame / tab-switch suspects (dev diagnostics only; never auto-patched by the fix).
+        Timed(harmony, statuses, "JobScheduler.LateUpdate", M(typeof(Diz.Jobs.JobScheduler), "LateUpdate", 0), nameof(PostJobSchedulerLate), 0.8);
+        Timed(harmony, statuses, "RenderStack.LateUpdate", M(typeof(RenderStackStructure.Core.RenderStack), "LateUpdate", 0), nameof(PostRenderStackLate), 0.8);
+        Timed(harmony, statuses, "RenderStackInstance.LateUpdate", M(typeof(RenderStackStructure.Core.RenderStackInstance), "LateUpdate", 0), nameof(PostRenderStackInstanceLate), 0.8);
+        Timed(harmony, statuses, "RenderStackBehavior.LateUpdate", M(typeof(RenderStackStructure.Core.RenderStackBehavior), "LateUpdate", 0), nameof(PostRenderStackBehaviorLate), 0.8);
+        Timed(harmony, statuses, "ScrollRect.LateUpdate", M(typeof(UnityEngine.UI.ScrollRect), "LateUpdate", 0), nameof(PostScrollRectLate), 0.6);
+        Timed(harmony, statuses, "ObservedCorpse.LateUpdate", M(typeof(EFT.Interactive.ObservedCorpse), "LateUpdate", 0), nameof(PostObservedCorpseLate), 0.5);
+        Timed(harmony, statuses, "QuickAccessPanel.Show(2)", M(typeof(InventoryScreenQuickAccessPanel), "Show", 2), nameof(PostQuickShow2), 0.25);
+        Timed(harmony, statuses, "QuickAccessPanel.Show(4)", M(typeof(InventoryScreenQuickAccessPanel), "Show", 4), nameof(PostQuickShow4), 0.25);
+        Timed(harmony, statuses, "QuickAccessPanel.Hide", M(typeof(InventoryScreenQuickAccessPanel), "Hide", 0), nameof(PostQuickHide), 0.25);
+        Timed(harmony, statuses, "HealthParametersPanel.Show", M(typeof(EFT.UI.Health.HealthParametersPanel), "Show", 3), nameof(PostHealthParamsShow), 0.25);
+        Timed(harmony, statuses, "InventoryScreenHealthPanel.Show", M(typeof(EFT.UI.Health.InventoryScreenHealthPanel), "Show", 4), nameof(PostHealthPanelShow), 0.25);
+        Timed(harmony, statuses, "EquipmentBuildPanel.Show", M(typeof(EquipmentBuildPanel), "Show", 3), nameof(PostEquipBuildShow), 0.25);
+        Timed(harmony, statuses, "ItemUiContext.CloseAllWindows", M(typeof(ItemUiContext), "CloseAllWindows", 0), nameof(PostCloseAllWindows), 0.25);
+
+        var setActive = typeof(GameObject).GetMethod("SetActive", new[] { typeof(bool) });
+        if (setActive == null) statuses["diag GameObject.SetActive"] = "target_not_found";
+        else
+        {
+            try
+            {
+                harmony.Patch(setActive,
+                    prefix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(Pre))),
+                    postfix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(PostSetActive))));
+                statuses["diag GameObject.SetActive"] = "ok";
+            }
+            catch (Exception ex) { statuses["diag GameObject.SetActive"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
+        }
+
+        var getActive = typeof(GameObject).GetMethod("get_activeSelf", Type.EmptyTypes);
+        if (getActive == null) statuses["diag get_activeSelf stats"] = "target_not_found";
+        else
+        {
+            try
+            {
+                harmony.Patch(getActive,
+                    prefix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(ActiveSelfPre))),
+                    postfix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(ActiveSelfPost))));
+                statuses["diag get_activeSelf stats"] = "ok";
+            }
+            catch (Exception ex) { statuses["diag get_activeSelf stats"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
+        }
+    }
+
+    private static MethodBase? M(Type t, string name, int argc)
+    {
+        foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            if (m.Name == name && (argc < 0 || m.GetParameters().Length == argc)) return m;
+        return null;
+    }
+
+    private static void Timed(Harmony harmony, Dictionary<string, string> statuses, string name, MethodBase? target, string postfix, double minMs = 0.25)
+    {
+        if (target == null) { statuses["diag " + name] = "target_not_found"; return; }
+        try
+        {
+            MinMs[postfix] = minMs;
+            harmony.Patch(target,
+                prefix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(Pre))),
+                postfix: new HarmonyMethod(AccessTools.Method(typeof(Diag), postfix)));
+            statuses["diag " + name] = "ok";
+        }
+        catch (Exception ex) { statuses["diag " + name] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
+    }
+
+    public static void Pre(out long __state) => __state = Stopwatch.GetTimestamp();
+
+    private static void Log(long start, string name, double minMs = 0.25)
+    {
+        try
+        {
+            double ms = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+            if (ms < minMs) return;
+            ContainersPoolRuntime.LogNote("timing", $"{name}= {ms:F2}ms f={Time.frameCount}");
+        }
+        catch { }
+    }
+
+    private static void LogTimed(long start, string postfix, string name)
+    {
+        Log(start, name, MinMs.TryGetValue(postfix, out var m) ? m : 0.25);
+    }
+
+    public static void PostComplexShow(long __state) => Log(__state, "ComplexStashPanel.Show");
+    public static void PostComplexClose(long __state) => Log(__state, "ComplexStashPanel.Close");
+    public static void PostSimpleShow(long __state) => Log(__state, "SimpleStashPanel.Show");
+    public static void PostSimpleClose(long __state) => Log(__state, "SimpleStashPanel.Close");
+    public static void PostEquipShow(long __state) => Log(__state, "EquipmentTab.Show");
+    public static void PostEquipHide(long __state) => Log(__state, "EquipmentTab.Hide");
+    public static void PostContainersShow(long __state) => Log(__state, "ContainersPanel.Show");
+    public static void PostContainersClose(long __state) => Log(__state, "ContainersPanel.Close");
+    public static void PostSearchableItemShow(long __state, CompoundItem compoundItem)
+    {
+        try
+        {
+            double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+            if (ms < 0.2) return;
+            string item = "?";
+            try { if (compoundItem != null) item = compoundItem.StringTemplateId ?? "?"; } catch { }
+            ContainersPoolRuntime.LogNote("timing", $"SearchableItemView.Show= {ms:F2}ms f={Time.frameCount} item={item}");
+        }
+        catch { }
+    }
+    public static void PostCreateGrids(long __state) => LogTimed(__state, nameof(PostCreateGrids), "ContainedGridsView.CreateGrids");
+    public static void PostContainedGridsShow(long __state) => LogTimed(__state, nameof(PostContainedGridsShow), "ContainedGridsView.Show");
+    public static void PostTemplatedGridsShow(long __state) => LogTimed(__state, nameof(PostTemplatedGridsShow), "TemplatedGridsView.Show");
+    public static void PostGridViewShow(long __state) => LogTimed(__state, nameof(PostGridViewShow), "GridView.Show");
+    public static void PostSearchableViewShow(long __state) => LogTimed(__state, nameof(PostSearchableViewShow), "SearchableView.Show");
+    public static void PostCreateSlots(long __state) => LogTimed(__state, nameof(PostCreateSlots), "SearchableSlotView.CreateSlots");
+    public static void PostSlotViewShow(long __state, Slot slot)
+    {
+        try
+        {
+            double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+            if (ms < 0.35) return;
+            string sid = "?";
+            string item = "empty";
+            try { if (slot != null) { sid = slot.ID ?? "?"; var it = slot.ContainedItem; if (it != null) item = it.StringTemplateId ?? "?"; } } catch { }
+            ContainersPoolRuntime.LogNote("timing", $"SlotView.Show= {ms:F2}ms f={Time.frameCount} slot={sid} item={item}");
+        }
+        catch { }
+    }
+    public static void PostCanvasUpdate(long __state) => LogTimed(__state, nameof(PostCanvasUpdate), "Canvas.PerformUpdate");
+    public static void PostSlotKernel(long __state) => Log(__state, "SlotView.CreateItemViewKernel", 0.15);
+    public static void PostSlotCreateItemView(long __state) => Log(__state, "SlotView.CreateItemView", 0.15);
+    public static void PostSlotGraphics(long __state) => Log(__state, "SlotView.SetSlotGraphics", 0.10);
+    public static void PostSlotHeaderShow(long __state, string header) => Log(__state, $"SlotViewHeader.Show[{header}]", 0.10);
+    public static void PostJobSchedulerLate(long __state) => Log(__state, "JobScheduler.LateUpdate", 0.8);
+    public static void PostRenderStackLate(long __state) => Log(__state, "RenderStack.LateUpdate", 0.8);
+    public static void PostRenderStackInstanceLate(long __state) => Log(__state, "RenderStackInstance.LateUpdate", 0.8);
+    public static void PostRenderStackBehaviorLate(long __state) => Log(__state, "RenderStackBehavior.LateUpdate", 0.8);
+    public static void PostScrollRectLate(long __state) => Log(__state, "ScrollRect.LateUpdate", 0.6);
+    public static void PostObservedCorpseLate(long __state) => Log(__state, "ObservedCorpse.LateUpdate", 0.5);
+    public static void PostQuickShow2(long __state) => Log(__state, "QuickAccessPanel.Show(2)", 0.25);
+    public static void PostQuickShow4(long __state) => Log(__state, "QuickAccessPanel.Show(4)", 0.25);
+    public static void PostQuickHide(long __state) => Log(__state, "QuickAccessPanel.Hide", 0.25);
+    public static void PostHealthParamsShow(long __state) => Log(__state, "HealthParametersPanel.Show", 0.25);
+    public static void PostHealthPanelShow(long __state) => Log(__state, "InventoryScreenHealthPanel.Show", 0.25);
+    public static void PostEquipBuildShow(long __state) => Log(__state, "EquipmentBuildPanel.Show", 0.25);
+    public static void PostCloseAllWindows(long __state) => Log(__state, "ItemUiContext.CloseAllWindows", 0.25);
+
+    public static void PostSetActive(long __state, GameObject __instance, bool value)
+    {
+        try
+        {
+            double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+            if (ms < 0.25) return;
+            string nm = "?";
+            try { nm = __instance != null ? __instance.name : "null"; } catch { }
+            ContainersPoolRuntime.LogNote("timing", $"GameObject.SetActive[{nm}, {value}]= {ms:F2}ms f={Time.frameCount}");
+        }
+        catch { }
+    }
+
+    // ---- get_activeSelf call frequency / total time stats ----
+    private static int _asFrame = -1;
+    private static int _asFrameCalls;
+    private static double _asFrameMs;
+    private static int _asWindowFrames;
+    private static long _asWindowCalls;
+    private static double _asWindowMs;
+    private static int _asMaxFrameCalls;
+
+    public static void ActiveSelfPre(out long __state) => __state = Stopwatch.GetTimestamp();
+
+    public static void ActiveSelfPost(long __state)
+    {
+        try
+        {
+            double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+            int f = Time.frameCount;
+            if (f != _asFrame)
+            {
+                if (_asFrame >= 0)
+                {
+                    _asWindowFrames++;
+                    _asWindowCalls += _asFrameCalls;
+                    _asWindowMs += _asFrameMs;
+                    if (_asFrameCalls > _asMaxFrameCalls) _asMaxFrameCalls = _asFrameCalls;
+                }
+                _asFrame = f;
+                _asFrameCalls = 0;
+                _asFrameMs = 0;
+            }
+            _asFrameCalls++;
+            _asFrameMs += ms;
+        }
+        catch { }
+    }
+
+    internal static void Tick()
+    {
+        try
+        {
+            if (_asWindowFrames >= 300)
+            {
+                ContainersPoolRuntime.LogNote("timing", $"get_activeSelf stats: calls/frame avg={_asWindowCalls / (double)_asWindowFrames:F1} max={_asMaxFrameCalls} time/frame avg={_asWindowMs / _asWindowFrames:F3}ms total={_asWindowMs:F2}ms over {_asWindowFrames} frames");
+                _asWindowFrames = 0;
+                _asWindowCalls = 0;
+                _asWindowMs = 0;
+                _asMaxFrameCalls = 0;
+            }
+        }
+        catch { }
+    }
+}

@@ -61,7 +61,7 @@ internal static class ProfilerRuntime
     private static long _stageEvents;
     private static long _stageEventsAtLastTick;
     private static Il2CppSystem.Type? _markerType;
-    private static Il2CppSystem.Type MarkerType => _markerType ??= Il2CppType.Of<ProfilerRunner>();
+    private static Il2CppSystem.Type MarkerType => _markerType ??= Il2CppType.Of<ModRuntime>();
 
     internal static string SessionFile { get; private set; } = "";
 

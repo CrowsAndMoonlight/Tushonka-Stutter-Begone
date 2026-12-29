@@ -11,6 +11,7 @@ The plugin removes repeated UI rebuilds from EFT's raid inventory flows (slot vi
 | License | MIT |
 | Source code | https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone |
 | Author | CrowsAndMoonlight |
+| Contributors | CrowsAndMoonlight, OpenCode (DeepSeek V4.1 Flash) |
 
 ## Requirements
 
@@ -143,6 +144,11 @@ Deploy only `TushonkaStutterBegone.dll`. The assembly embeds the source reposito
 - `docs/RESEARCH-NOTES.md` – technical findings, native/IL2CPP notes, experiments and measurements.
 - `analysis/` – small Python helpers for reading the development event logs.
 - `README.md`, `LICENSE`, `.gitignore`.
+
+## Contributors
+
+- **CrowsAndMoonlight** – author; project direction, in-game testing, profiling runs and releases.
+- **OpenCode (DeepSeek V4.1 Flash)** – AI coding assistant; fix implementation, profiling/analysis tooling, research notes and documentation.
 
 ## License and source
 

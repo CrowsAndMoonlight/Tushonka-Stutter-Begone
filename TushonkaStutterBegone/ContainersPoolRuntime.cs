@@ -482,6 +482,7 @@ internal static class ContainersPoolRuntime
         {
             DynamicMapsCompat.EnsureApplied();
             HealthyInventoryCompat.EnsureApplied();
+            LiveGearPreviewCompat.EnsureApplied();
         }
         if (!_enabled || !_prewarmEnabled) return;
         _prewarmScheduled = true;
@@ -520,6 +521,7 @@ internal static class ContainersPoolRuntime
         // Apply soft-compat shims at the first runtime frame (all plugins loaded, before any inventory UI action).
         DynamicMapsCompat.EnsureApplied();
         HealthyInventoryCompat.EnsureApplied();
+        LiveGearPreviewCompat.EnsureApplied();
         // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.
         if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
             _fakeInactiveItemsPanel = IntPtr.Zero;
@@ -1197,6 +1199,7 @@ internal static class ContainersPoolRuntime
 
     private static void TryStartPlayerPrebuild()
     {
+        if (LiveGearPreviewCompat.NoPrebuild) { _playerPrebuildState = 4; return; }
         try
         {
             var screen = _screenPrewarmRef;
@@ -1765,7 +1768,7 @@ internal static class ContainersPoolRuntime
     internal static void NoteCloseAction(InventoryScreen.InventoryScreenController? controller)
     {
         _keepThisClose = false;
-        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
         try
         {
             var screen = controller.Screen;
@@ -2299,7 +2302,7 @@ internal static class ContainersPoolRuntime
     {
         bool keep = _keepThisClose;
         _keepThisClose = false;
-        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
@@ -2388,7 +2391,7 @@ internal static class ContainersPoolRuntime
         QuestController? questController, AchievementsController? achievementsController, PrestigeController? prestigeController,
         CompoundItem? lootItem, EInventoryTab tab, IEftSession? session, ItemContext? itemContext, bool showAsGridContent)
     {
-            if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
+            if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
         try
         {
             CancelScreenWarmForOpen(screen);
@@ -2451,6 +2454,11 @@ internal static class ContainersPoolRuntime
                     if (screen._playBackpackSounds) Comfort.Common.Singleton<GUISounds>.Instance?.PlayUISound(EUISoundType.BackpackOpen);
                 }
                 catch (Exception ex) { NoteError("fast-show-sound", ex); }
+                // TSB skipped Show(full)/EquipmentTab.Show, so LiveGearPreview's own postfix did not run;
+                // ask it to re-show the preview it suspended on the kept close. Runs its normal checks
+                // (enabled / show-in-raid / profile / cached model or rebuild).
+                try { LiveGearPreviewCompat.OnFastShow(_itemsPanelRef, _playerEquipmentTabRef); }
+                catch (Exception ex) { NoteError("fast-show-lgp", ex); }
                 LogOnce("keep-screen-show", "keep-alive: raid InventoryScreen.Show(full) skipped (screen re-activated)");
                 return true;
             }
@@ -2711,6 +2719,19 @@ internal static class ContainersPoolRuntime
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// For LiveGearPreviewCompat's prefix on LiveGearPreview.Patches.OnEquipmentTabShow: returns the
+    /// player ItemsPanel only while TSB's deploy prebuild is running EquipmentTab.Show for that tab,
+    /// so the preview is built with inRaid=true instead of menu mode (ScreenController not set yet).
+    /// </summary>
+    internal static ItemsPanel? GetLiveGearPreviewPrebuildPanel(EquipmentTab? tab)
+    {
+        if (!_enabled || !_prebuildActive || _playerPrebuildState != 2 || tab == null || tab.Pointer == IntPtr.Zero) return null;
+        if (_playerEquipmentTabKey == IntPtr.Zero || tab.Pointer != _playerEquipmentTabKey) return null;
+        var ip = _itemsPanelRef;
+        return IsPanelAlive(ip) ? ip : null;
     }
 
     /// <summary>

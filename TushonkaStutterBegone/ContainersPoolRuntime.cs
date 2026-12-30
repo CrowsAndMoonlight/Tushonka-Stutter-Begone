@@ -243,6 +243,9 @@ internal static class ContainersPoolRuntime
     private static EquipmentTab? _corpseTab;
     private static bool _corpsePrewarmPending;
     private static int _corpsePrewarmNextFrame;
+    // One off-canvas frame with the prewarmed ComplexStashPanel + EquipmentTab clone active so Unity runs
+    // their first OnEnable / canvas rebuild during idle prewarm instead of the first corpse open.
+    private static int _corpseWarmOffFrame;
     // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
     // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
     private static bool _complexPanelMoved;
@@ -359,6 +362,7 @@ internal static class ContainersPoolRuntime
         _urgentCloseUntilFrame = 0;
         _corpsePrewarmPending = false;
         _corpsePrewarmNextFrame = 0;
+        _corpseWarmOffFrame = 0;
         _worldRef = null;
         _gridPrewarmPending = false;
         _gridPrewarmDelay = 0;
@@ -449,6 +453,7 @@ internal static class ContainersPoolRuntime
         TickDeferredItemViews();
         TickHudQuickKeep();
         TickCorpsePrewarm();
+        TickCorpseWarm();
         TickGridPrewarm();
         if (!_prewarmEnabled || !_prewarmScheduled) return;
         if (_prewarmDelay > 0)
@@ -959,6 +964,16 @@ internal static class ContainersPoolRuntime
             catch (Exception ex) { NoteError("corpse-warm-nametext", ex); }
             try { p.UI?.AddDisposable(new Action(() => { })); }
             catch (Exception ex) { NoteError("corpse-warm-adddisp", ex); }
+            // Activate the (off-canvas, inventory screen hidden) Complex Loot Panel and the clone tab for one
+            // frame so their first OnEnable + canvas processing happen now instead of on the first corpse open.
+            try
+            {
+                bool activated = false;
+                if (p.gameObject != null && !p.gameObject.activeSelf) { p.gameObject.SetActive(true); activated = true; }
+                if (clone.gameObject != null && !clone.gameObject.activeSelf) { clone.gameObject.SetActive(true); activated = true; }
+                if (activated) _corpseWarmOffFrame = Time.frameCount + 1;
+            }
+            catch (Exception ex) { NoteError("corpse-warm-activate", ex); }
             LogInfo("prewarm: corpse EquipmentTab clone built ahead of first corpse open");
         }
         catch (Exception ex)
@@ -966,6 +981,37 @@ internal static class ContainersPoolRuntime
             NoteError("corpse-prewarm", ex);
             _corpsePrewarmPending = false;
         }
+    }
+
+    private static void TickCorpseWarm()
+    {
+        if (_corpseWarmOffFrame == 0 || Time.frameCount < _corpseWarmOffFrame) return;
+        DeactivateCorpseWarm("frame");
+    }
+
+    /// <summary>Turns the one-frame prewarm activation of the Complex Loot Panel / EquipmentTab clone back
+    /// off (immediately before any ItemsPanel.Show so it can never be visible in an open inventory).</summary>
+    private static void DeactivateCorpseWarm(string reason)
+    {
+        if (_corpseWarmOffFrame == 0) return;
+        _corpseWarmOffFrame = 0;
+        if (_complexPanelShown || _corpseHeld) return; // corpse open took ownership in the meantime
+        try
+        {
+            var tab = _corpseTab;
+            if (IsAliveTab(tab) && tab!.gameObject != null && tab.gameObject.activeSelf)
+                tab.gameObject.SetActive(false);
+        }
+        catch (Exception ex) { NoteError("corpse-warm-tab", ex); }
+        try
+        {
+            var p = _complexPanelRef;
+            if (p != null && p.Pointer != IntPtr.Zero && p.Pointer == _complexPanelKey && p.m_CachedPtr != IntPtr.Zero
+                && p.gameObject != null && p.gameObject.activeSelf)
+                p.gameObject.SetActive(false);
+        }
+        catch (Exception ex) { NoteError("corpse-warm-panel", ex); }
+        LogNote("corpse", $"prewarm: corpse panel/EquipmentTab warmed off-canvas ({reason})");
     }
 
     [System.Diagnostics.Conditional("TSB_PROFILING")]
@@ -2066,6 +2112,8 @@ internal static class ContainersPoolRuntime
     /// </summary>
     internal static void OnItemsPanelOpenRequest(CompoundItem? lootItem, bool inRaid)
     {
+        try { if (_corpseWarmOffFrame != 0) DeactivateCorpseWarm("items-panel-open"); }
+        catch (Exception ex) { NoteError("corpse-warm-cancel", ex); }
         if (!_enabled || !inRaid || !_corpseHeld) return;
         try
         {

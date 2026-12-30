@@ -103,7 +103,7 @@ internal static class ContainersPoolRuntime
     // item views (across all grids) are spread over the following quiet frames.
     private const int DeferredImmediateViewsPerOpen = 4;
     private const int DeferredItemViewMaxQueue = 160;
-    private const double DeferredItemViewBudgetMs = 2.2;
+    private const double DeferredItemViewBudgetMs = 1.2;
     private const float DeferredItemViewQuietMs = 12.0f;
 
     private struct DeferredItemView
@@ -259,8 +259,8 @@ internal static class ContainersPoolRuntime
     private static IntPtr _corpseHeldEquipmentKey;
     private static List<string>? _corpseHeldItemIds;
     private static int _urgentCloseUntilFrame;
-    private const double DeferredKillBudgetUrgentMs = 4.0;
-    private const double DeferredKillBudgetUrgentInlineMs = 3.0;
+    private const double DeferredKillBudgetUrgentMs = 5.5;
+    private const double DeferredKillBudgetUrgentInlineMs = 2.0;
 
     // Container loot (SimpleStashPanel shown by the raid ItemsPanel) tracking, used to keep it open across
     // the Gear <-> Health top-level tab switch like the corpse loot panel.

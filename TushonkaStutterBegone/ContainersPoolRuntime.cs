@@ -986,26 +986,17 @@ internal static class ContainersPoolRuntime
                 LogNote("timing", $"prewarm: InventoryScreen off-canvas activation in {ms:F1}ms");
                 return;
             }
-            if (_screenWarmState == 1 && frame >= _screenWarmOffFrame)
+            if (_screenWarmState == 1)
             {
-                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                var s = _screenPrewarmRef;
-                if (s != null && s.Pointer != IntPtr.Zero && s.m_CachedPtr != IntPtr.Zero)
-                {
-                    if (s.gameObject != null && s.gameObject.activeSelf) s.gameObject.SetActive(false);
-                    if (_screenWarmMoved) { s.transform.localPosition = _screenWarmHome; _screenWarmMoved = false; }
-                }
-                _screenPrewarmRef = null;
-                _screenWarmOffFrame = 0;
-                _screenWarmState = 2;
-                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                LogNote("timing", $"prewarm: InventoryScreen off-canvas deactivation in {ms:F1}ms");
+                // Kept active off-canvas (not deactivated) until the first inventory open: this avoids paying
+                // SetActive[InventoryScreen, True] (~4.4 ms) on the first open frame.
+                return;
             }
         }
         catch (Exception ex)
         {
             NoteError("screen-warm", ex);
-            RestoreScreenWarmIfNeeded();
+            _screenWarmState = 2;
         }
     }
 
@@ -1022,6 +1013,7 @@ internal static class ContainersPoolRuntime
         _screenPrewarmRef = null;
         _screenWarmOffFrame = 0;
         _screenWarmState = 2;
+        LogNote("corpse", "prewarm: kept InventoryScreen restored on-canvas for first open");
     }
 
     private static ComplexStashPanel? FindCorpsePrewarmPanel()

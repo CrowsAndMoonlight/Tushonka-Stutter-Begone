@@ -70,6 +70,29 @@ internal static class ContainersPoolRuntime
     private const int GridViewPoolMaxPerTemplate = 16;
     private const int GridViewPoolMaxTotal = 64;
     private static bool _gridViewPoolOk;
+    // Deferred grid item-view creation: a heavy corpse grid (backpack full of items) creates only its first
+    // few item views in the open frame; the rest are created via GridView.CreateItemView (the same path EFT
+    // uses for items added to an open grid) in small time-budgeted batches on the following quiet frames.
+    private static readonly List<DeferredItemView> DeferredItemViews = new();
+    private static bool _gridDeferOk;
+    private static bool _corpseRebuildDefer;
+    private static IntPtr _deferWindowGridKey;
+    private static int _deferWindowFrame;
+    private static int _deferImmediateLeft;
+    private const int DeferredGridMinItems = 7;
+    private const int DeferredGridImmediatePerGrid = 5;
+    private const int DeferredItemViewMaxQueue = 160;
+    private const double DeferredItemViewBudgetMs = 2.2;
+    private const float DeferredItemViewQuietMs = 12.0f;
+
+    private struct DeferredItemView
+    {
+        public IntPtr GridKey;
+        public GridView Grid;
+        public Item Item;
+        public ItemUiContext ItemUiContext;
+        public IItemOwner ItemOwner;
+    }
     private static readonly HashSet<string> Logged = new();
     private static readonly List<ContainersPanel> PrewarmPanels = new();
 
@@ -227,6 +250,7 @@ internal static class ContainersPoolRuntime
         RestoreAuxPanelsIfNeeded();
         ClearGridPool(true);
         ClearGridViewPool(true);
+        ClearDeferredItemViews();
         PendingClose.Clear();
         _pendingCloseDelayFrames = 0;
         _tabSwitchKeepLoot = false;
@@ -367,6 +391,7 @@ internal static class ContainersPoolRuntime
         // _quickKept intentionally has no frame expiry: it bridges the whole closed period (can be minutes
         // in raid) until the next ItemsPanel.Show consumes it, or a normal Hide/Show/reset clears it.
         TickPendingClose();
+        TickDeferredItemViews();
         TickHudQuickKeep();
         TickCorpsePrewarm();
         TickGridPrewarm();
@@ -2318,6 +2343,7 @@ internal static class ContainersPoolRuntime
         _corpseHeldItemIds = null;
         _complexPanelShown = false;
         _complexKeptForTabSwitch = false;
+        ClearDeferredItemViews(); // pending item views belong to the held UI being torn down
         var panel = _complexPanelRef;
         try
         {
@@ -2403,6 +2429,7 @@ internal static class ContainersPoolRuntime
             {
                 if (CanReuseHeldCorpse(panel, inventoryController, equipment, itemUiContext))
                 {
+                    FlushDeferredItemViews(); // normally empty; guarantees the kept UI is complete before reuse
                     RestoreHeldCorpseForReuse(panel, inventoryController, skills, insurance, itemUiContext);
                     return true;
                 }
@@ -2456,7 +2483,9 @@ internal static class ContainersPoolRuntime
             panel._containerName.text = owner.ContainerName;
             panel._containerNamePanel.SetActive(!ReferenceEquals(owner, inventoryController));
             panel._complexPanel.SetActive(true);
-            panel._containersPanel.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);
+            _corpseRebuildDefer = true;
+            try { panel._containersPanel.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true); }
+            finally { _corpseRebuildDefer = false; }
             tab!.transform.SetAsFirstSibling();
             tab.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);
             itemUiContext.RegisterView(panel._equipmentContext);
@@ -2618,6 +2647,7 @@ internal static class ContainersPoolRuntime
                 catch (Exception ex) { NoteError("corpse-close-complex", ex); }
                 _corpseHeld = true;
                 _corpseHeldEquipmentKey = panel._equipment.Pointer;
+                FlushDeferredItemViews(); // make sure the kept-until-reopen UI has every item view
                 _corpseHeldItemIds = CaptureCorpseItemIds(panel._equipment);
                 _corpseTabHidePending = false;
                 _corpseTabHideDelay = 0;
@@ -3314,6 +3344,170 @@ internal static class ContainersPoolRuntime
         list.Add(gv);
         LogOnce("gv-pool-recycle", "grid-pool: recycled GridView clone into pool");
         return true;
+    }
+
+    // ---- Deferred grid item-view creation (heavy corpse grids) ----
+
+    internal static void EnableGridDeferral(bool enabled)
+    {
+        _gridDeferOk = enabled;
+    }
+
+    internal static void OnGridViewShowEnter(GridView? gv, Grid? grid, bool magnify)
+    {
+        if (!_enabled || !_gridDeferOk || gv == null || gv.Pointer == IntPtr.Zero) return;
+        try
+        {
+            CancelDeferredItemViewsForGrid(gv.Pointer);
+            if (!_corpseRebuildDefer || magnify) return;
+            var coll = grid?.ItemCollection;
+            int count = 0;
+            try { if (coll != null) count = coll.Count; } catch { }
+            if (count <= DeferredGridMinItems) return;
+            _deferWindowGridKey = gv.Pointer;
+            _deferWindowFrame = Time.frameCount;
+            _deferImmediateLeft = DeferredGridImmediatePerGrid;
+            LogNote("timing", $"defer: grid 0x{gv.Pointer.ToInt64() & 0xFFFFFF:X} has {count} items; first {DeferredGridImmediatePerGrid} created in-frame, rest over following frames");
+        }
+        catch (Exception ex)
+        {
+            NoteError("gv-show-enter", ex);
+        }
+    }
+
+    internal static void OnGridViewShowExit(GridView? gv)
+    {
+        try
+        {
+            if (gv != null && _deferWindowGridKey != IntPtr.Zero && gv.Pointer == _deferWindowGridKey)
+                _deferWindowGridKey = IntPtr.Zero;
+        }
+        catch (Exception ex)
+        {
+            NoteError("gv-show-exit", ex);
+        }
+    }
+
+    /// <summary>
+    /// GridView.CreateItemView prefix: inside a heavy corpse grid's Show window, only the first
+    /// DeferredGridImmediatePerGrid calls run normally; later calls during that Show are queued and
+    /// created on following quiet frames instead (PrepareItems discards the returned ItemView).
+    /// </summary>
+    internal static bool TryDeferGridItemView(GridView? gv, Item? item, ItemUiContext? itemUiContext, IItemOwner? itemOwner)
+    {
+        if (!_enabled || !_gridDeferOk || gv == null || item == null) return false;
+        try
+        {
+            if (_deferWindowGridKey == IntPtr.Zero || gv.Pointer != _deferWindowGridKey) return false;
+            if (_deferImmediateLeft > 0)
+            {
+                _deferImmediateLeft--;
+                return false;
+            }
+            if (DeferredItemViews.Count >= DeferredItemViewMaxQueue) return false;
+            DeferredItemViews.Add(new DeferredItemView
+            {
+                GridKey = gv.Pointer,
+                Grid = gv,
+                Item = item,
+                ItemUiContext = itemUiContext!,
+                ItemOwner = itemOwner!,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("defer-itemview", ex);
+            return false;
+        }
+    }
+
+    internal static void CancelDeferredItemViewsForGrid(IntPtr gridKey)
+    {
+        if (DeferredItemViews.Count == 0 || gridKey == IntPtr.Zero) return;
+        try
+        {
+            for (int i = DeferredItemViews.Count - 1; i >= 0; i--)
+                if (DeferredItemViews[i].GridKey == gridKey) DeferredItemViews.RemoveAt(i);
+        }
+        catch (Exception ex) { NoteError("defer-cancel", ex); }
+    }
+
+    internal static void ClearDeferredItemViews()
+    {
+        DeferredItemViews.Clear();
+        _deferWindowGridKey = IntPtr.Zero;
+        _deferWindowFrame = 0;
+        _deferImmediateLeft = 0;
+        _corpseRebuildDefer = false;
+    }
+
+    private static bool CreateDeferredItemView(ref DeferredItemView e)
+    {
+        if (e.Grid == null || e.Grid.Pointer == IntPtr.Zero || e.Grid.m_CachedPtr == IntPtr.Zero) return false;
+        if (e.Item == null || e.Item.Pointer == IntPtr.Zero) return false;
+        var grid = e.Grid.Grid;
+        if (grid == null || grid.Pointer == IntPtr.Zero) return false;
+        var coll = grid.ItemCollection;
+        if (coll == null) return false;
+        LocationInGrid loc;
+        if (!coll.Items.TryGetValue(e.Item, out loc)) return false; // item was moved out of this grid
+        string id = e.Item.Id;
+        ItemView? existing;
+        if (!string.IsNullOrEmpty(id) && e.Grid.ItemViews != null && e.Grid.ItemViews.TryGetValue(id, out existing) && existing != null) return false; // view already exists
+        e.Grid.CreateItemView(e.Item, loc, e.ItemUiContext, e.ItemOwner);
+        return true;
+    }
+
+    private static void TickDeferredItemViews()
+    {
+        try
+        {
+            // Safety: a deferral window only spans one synchronous GridView.Show call.
+            if (_deferWindowGridKey != IntPtr.Zero && Time.frameCount > _deferWindowFrame + 1)
+                _deferWindowGridKey = IntPtr.Zero;
+            if (!_enabled || DeferredItemViews.Count == 0) return;
+            if (Time.unscaledDeltaTime * 1000.0 > DeferredItemViewQuietMs) return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            while (DeferredItemViews.Count > 0)
+            {
+                int last = DeferredItemViews.Count - 1;
+                var e = DeferredItemViews[last];
+                DeferredItemViews.RemoveAt(last);
+                try { CreateDeferredItemView(ref e); }
+                catch (Exception ex) { NoteError("deferred-create", ex); }
+                double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (elapsed >= DeferredItemViewBudgetMs) return;
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("deferred-tick", ex);
+        }
+    }
+
+    /// <summary>
+    /// Creates every queued deferred item view synchronously (used before the corpse is held closed or
+    /// reused so the kept UI is complete; normally the queue is already empty by then).
+    /// </summary>
+    private static void FlushDeferredItemViews()
+    {
+        if (DeferredItemViews.Count == 0) return;
+        try
+        {
+            while (DeferredItemViews.Count > 0)
+            {
+                int last = DeferredItemViews.Count - 1;
+                var e = DeferredItemViews[last];
+                DeferredItemViews.RemoveAt(last);
+                try { CreateDeferredItemView(ref e); }
+                catch (Exception ex) { NoteError("deferred-flush", ex); }
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("deferred-flush-outer", ex);
+        }
     }
 
     // ---- ContainedGridsView pooling (SearchableItemView grid layouts) ----

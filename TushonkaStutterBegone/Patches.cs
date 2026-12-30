@@ -358,6 +358,38 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-pool-remember", ex); }
     }
 
+    internal static void GridViewShowPrefix(GridView __instance, Grid grid, bool magnify)
+    {
+        try { ContainersPoolRuntime.OnGridViewShowEnter(__instance, grid, magnify); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-show-prefix", ex); }
+    }
+
+    internal static void GridViewShowPostfix(GridView __instance)
+    {
+        try { ContainersPoolRuntime.OnGridViewShowExit(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-show-postfix", ex); }
+    }
+
+    internal static bool GridCreateItemViewPrefix(GridView __instance, Item item, LocationInGrid location, ItemUiContext itemUiContext, IItemOwner itemOwner, ref ItemView __result)
+    {
+        try
+        {
+            if (ContainersPoolRuntime.TryDeferGridItemView(__instance, item, itemUiContext, itemOwner))
+            {
+                __result = null!;
+                return false;
+            }
+        }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-create-prefix", ex); }
+        return true;
+    }
+
+    internal static void GridViewClosePrefix(GridView __instance)
+    {
+        try { ContainersPoolRuntime.CancelDeferredItemViewsForGrid(__instance != null ? __instance.Pointer : IntPtr.Zero); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-close-prefix", ex); }
+    }
+
     internal static bool SimpleStashShowPrefix(SimpleStashPanel __instance, CompoundItem item)
     {
         try { return !ContainersPoolRuntime.TrySkipSimpleStashShow(__instance, item); }

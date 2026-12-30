@@ -169,6 +169,23 @@ public sealed class Plugin : BasePlugin
             postfix: nameof(Patches.GeneratedGridViewCreatePostfix),
             useDefaultFinalizer: false);
 
+        // Heavy corpse grid item-view deferral (smooths item-view creation over following frames).
+        TryPatch(harmony, statuses, "GridView.Show",
+            AccessTools.Method(typeof(GridView), "Show"),
+            prefix: nameof(Patches.GridViewShowPrefix),
+            postfix: nameof(Patches.GridViewShowPostfix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "GridView.CreateItemView",
+            AccessTools.Method(typeof(GridView), "CreateItemView", new[] { typeof(Item), typeof(LocationInGrid), typeof(ItemUiContext), typeof(IItemOwner) }),
+            prefix: nameof(Patches.GridCreateItemViewPrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "GridView.Close",
+            AccessTools.Method(typeof(GridView), "Close"),
+            prefix: nameof(Patches.GridViewClosePrefix),
+            useDefaultFinalizer: false);
+
         TryPatch(harmony, statuses, "SimpleStashPanel.Show",
             AccessTools.Method(typeof(SimpleStashPanel), "Show"),
             prefix: nameof(Patches.SimpleStashShowPrefix),
@@ -232,6 +249,10 @@ public sealed class Plugin : BasePlugin
         ContainersPoolRuntime.EnableGridPool(statuses.TryGetValue("ContainedGridsView.CreateGrids", out var cgStatus) && cgStatus == "ok"
             && statuses.TryGetValue("SearchableItemView.Show cleanup", out var gcStatus) && gcStatus == "ok");
         ContainersPoolRuntime.EnableGridViewPool(statuses.TryGetValue("GeneratedGridsView.Show grid clone", out var gvStatus) && gvStatus == "ok");
+        ContainersPoolRuntime.EnableGridDeferral(
+            statuses.TryGetValue("GridView.Show", out var gsStatus) && gsStatus == "ok"
+            && statuses.TryGetValue("GridView.CreateItemView", out var gciStatus) && gciStatus == "ok"
+            && statuses.TryGetValue("GridView.Close", out var gvcStatus) && gvcStatus == "ok");
 
 #if TSB_PROFILING
         if (profilingOn)

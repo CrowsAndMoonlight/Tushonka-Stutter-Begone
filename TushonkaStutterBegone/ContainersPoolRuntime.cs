@@ -197,7 +197,7 @@ internal static class ContainersPoolRuntime
     private static IntPtr _corpseHeldEquipmentKey;
     private static List<string>? _corpseHeldItemIds;
     private static int _urgentCloseUntilFrame;
-    private const double DeferredKillBudgetUrgentMs = 3.2;
+    private const double DeferredKillBudgetUrgentMs = 3.6;
 
     // Container loot (SimpleStashPanel shown by the raid ItemsPanel) tracking, used to keep it open across
     // the Gear <-> Health top-level tab switch like the corpse loot panel.
@@ -445,10 +445,12 @@ internal static class ContainersPoolRuntime
         {
             // Normal mode: only tear down on a frame that was already at or below the normal frame time,
             // one view/chunk per frame, so deferred teardown never turns into its own recurring spike.
-            // Urgent mode (another corpse is about to rebuild in a couple of frames): use a larger budget
-            // so the pooled slot views are released before that corpse's ContainersPanel.Show reuses them.
+            // Urgent mode (another corpse is about to rebuild in a couple of frames): keep draining views
+            // and kill-chunks within the frame budget so the pooled slot views are released before that
+            // corpse's ContainersPanel.Show reuses them (and nothing spills into its open frame).
             if (!urgent && Time.unscaledDeltaTime * 1000.0 > DeferredCloseQuietMs) return;
-            double budgetMs = urgent ? DeferredKillBudgetUrgentMs : DeferredKillBudgetMs;
+            double frameBudget = urgent ? DeferredKillBudgetUrgentMs : DeferredKillBudgetMs;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
             while (PendingClose.Count > 0)
             {
                 IntPtr key = PendingClose.Dequeue();
@@ -461,7 +463,15 @@ internal static class ContainersPoolRuntime
                     Pool.Remove(key);
                     continue;
                 }
-                if (StagePendingViewClose(entry.View, budgetMs))
+                double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                double remainingBudget = frameBudget - elapsed;
+                if (urgent && remainingBudget < 0.3)
+                {
+                    entry.NeedsClose = true;
+                    PendingClose.Enqueue(key);
+                    return; // budget used up: continue on the next frame
+                }
+                if (StagePendingViewClose(entry.View, urgent ? remainingBudget : frameBudget))
                 {
                     // Heavy view: item views were killed within this frame's budget; keep it queued for
                     // the next idle frame and close it once its grids are empty.
@@ -470,7 +480,7 @@ internal static class ContainersPoolRuntime
                     return;
                 }
                 CloseQuietly(entry.View);
-                return; // one view per idle frame
+                if (!urgent) return; // one view per quiet idle frame
             }
         }
         catch (Exception ex)

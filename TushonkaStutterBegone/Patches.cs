@@ -399,6 +399,22 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-show-postfix", ex); }
     }
 
+    /// <summary>
+    /// Finalizer on GridView.PrepareItems: recovers from EFT's rare "Collection was modified" abort
+    /// during searchable-container search completion by suppressing the exception and queueing the
+    /// missing item views (see ContainersPoolRuntime.TryRepairPrepareItemsAfterException).
+    /// </summary>
+    internal static Exception? PrepareItemsFinalizer(GridView __instance, Exception? __exception)
+    {
+        try
+        {
+            if (__exception != null && ContainersPoolRuntime.TryRepairPrepareItemsAfterException(__instance, __exception))
+                return null;
+        }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("prepare-items-finalizer", ex); }
+        return __exception;
+    }
+
     internal static bool GridCreateItemViewPrefix(GridView __instance, Item item, LocationInGrid location, ItemUiContext itemUiContext, IItemOwner itemOwner, ref ItemView __result)
     {
         try

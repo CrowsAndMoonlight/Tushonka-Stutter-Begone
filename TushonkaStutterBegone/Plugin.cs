@@ -197,6 +197,21 @@ public sealed class Plugin : BasePlugin
             prefix: nameof(Patches.GridViewClosePrefix),
             useDefaultFinalizer: false);
 
+        // Defensive recovery for EFT's rare GridView.PrepareItems "Collection was modified" abort on
+        // searchable raid loot grids: suppress the exception and queue the missing item views through
+        // TSB's deferred creation path so all items appear without reopening the container.
+        var prepareItems = AccessTools.Method(typeof(GridView), "PrepareItems");
+        if (prepareItems == null) statuses["GridView.PrepareItems repair"] = "target_not_found";
+        else
+        {
+            try
+            {
+                harmony.Patch(prepareItems, finalizer: new HarmonyMethod(AccessTools.Method(typeof(Patches), nameof(Patches.PrepareItemsFinalizer))));
+                statuses["GridView.PrepareItems repair"] = "ok";
+            }
+            catch (Exception ex) { statuses["GridView.PrepareItems repair"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
+        }
+
         TryPatch(harmony, statuses, "SlotView.CreateItemView",
             AccessTools.Method(typeof(SlotView), "CreateItemView", new[] { typeof(Item), typeof(IItemOwner) }),
             prefix: nameof(Patches.SlotCreateItemViewPrefix),

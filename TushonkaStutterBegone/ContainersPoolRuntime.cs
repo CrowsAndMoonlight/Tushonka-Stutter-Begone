@@ -2427,6 +2427,20 @@ internal static class ContainersPoolRuntime
                 if (itemContext != null) screen._itemContext = itemContext;
                 screen._lootItem = null;
 
+                // Mirror InventoryScreen.Show(full)'s side effect that unlocks PlayerInventoryController
+                // processes. The kept close mirrors InventoryScreen.Close's SetNextProcessLocked(true);
+                // skipping Show(full) on fast-show would otherwise leave it locked, so LoadMagazine and
+                // UnloadMagazine fail WaitForProcess with "Next process is locked."
+                try
+                {
+                    if (inventoryController is EFT.Player.PlayerInventoryController pic)
+                    {
+                        pic.SetNextProcessLocked(false);
+                        LogOnce("fast-show-unlock", "keep-alive: PlayerInventoryController.SetNextProcessLocked(false) mirrored on fast-show");
+                    }
+                }
+                catch (Exception ex) { NoteError("fast-show-unlock", ex); }
+
                 _screenKept = false;
                 _keepThisClose = false;
                 _lastPlainItemsFrame = int.MinValue;
@@ -2726,6 +2740,82 @@ internal static class ContainersPoolRuntime
     /// player ItemsPanel only while TSB's deploy prebuild is running EquipmentTab.Show for that tab,
     /// so the preview is built with inRaid=true instead of menu mode (ScreenController not set yet).
     /// </summary>
+    /// <summary>
+    /// Defensive recovery for EFT's rare "Collection was modified" exception from GridView.PrepareItems
+    /// during a searchable-container search completion. The vanilla loop aborts after creating the first
+    /// views, leaving later items without GridItemViews until the container is reopened. A Harmony
+    /// finalizer on GridView.PrepareItems calls this for tracked raid loot grids: the exception is
+    /// suppressed and missing item views are queued through the normal deferred creation path so they
+    /// appear on the next quiet frames. Returns true when the exception was handled and can be suppressed.
+    /// </summary>
+    internal static bool TryRepairPrepareItemsAfterException(GridView? gv, Exception? ex)
+    {
+        if (!_enabled || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
+        if (ex is not InvalidOperationException) return false;
+        try
+        {
+            if (!IsTrackedRaidScreenAlive()) return false;
+            if (!(_simpleLootShown || _complexPanelShown || _lootShown || _corpseHeld)) return false;
+            var grid = gv.Grid;
+            if (grid == null || grid.Pointer == IntPtr.Zero) return false;
+            int queued = QueueMissingItemViews(gv);
+            LogNote("diag", $"prepare-repair f={Time.frameCount} grid=0x{gv.Pointer.ToInt64():X} queued={queued} ex={ex.GetType().Name}: {ex.Message}");
+            return true;
+        }
+        catch (Exception e)
+        {
+            NoteError("prepare-repair", e);
+            return false;
+        }
+    }
+
+    private static int QueueMissingItemViews(GridView gv)
+    {
+        int queued = 0;
+        try
+        {
+            var grid = gv.Grid;
+            var coll = grid?.ItemCollection;
+            var list = coll?.ItemsList;
+            if (list == null) return 0;
+            var views = gv.ItemViews;
+            var itemUi = gv._itemUiContext;
+            int n = list.Count;
+            if (n <= 0) return 0;
+            var items = new Item[n];
+            for (int i = 0; i < n; i++) items[i] = list[i];
+            for (int i = 0; i < n; i++)
+            {
+                var item = items[i];
+                if (item == null || item.Pointer == IntPtr.Zero) continue;
+                string id = item.Id ?? string.Empty;
+                if (!string.IsNullOrEmpty(id) && views != null && views.TryGetValue(id, out var existing) && existing != null) continue;
+                bool alreadyQueued = false;
+                for (int k = 0; k < DeferredItemViews.Count; k++)
+                {
+                    var q = DeferredItemViews[k];
+                    if (q.GridKey == gv.Pointer && q.Item != null && q.Item.Pointer == item.Pointer) { alreadyQueued = true; break; }
+                }
+                if (alreadyQueued) continue;
+                if (DeferredItemViews.Count >= DeferredItemViewMaxQueue) break;
+                DeferredItemViews.Add(new DeferredItemView
+                {
+                    GridKey = gv.Pointer,
+                    Grid = gv,
+                    Item = item,
+                    ItemUiContext = itemUi!,
+                    ItemOwner = null!,
+                });
+                queued++;
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("prepare-repair-queue", ex);
+        }
+        return queued;
+    }
+
     internal static ItemsPanel? GetLiveGearPreviewPrebuildPanel(EquipmentTab? tab)
     {
         if (!_enabled || !_prebuildActive || _playerPrebuildState != 2 || tab == null || tab.Pointer == IntPtr.Zero) return null;

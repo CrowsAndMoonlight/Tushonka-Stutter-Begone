@@ -99,6 +99,28 @@ internal static class Diag
         Timed(harmony, statuses, "TabGroup.SelectTabInternal", M(typeof(EFT.UI.TabGroup), "SelectTabInternal", -1), nameof(PostSelectTabInternal), 0.15);
         Timed(harmony, statuses, "MainQuestUnreadWarning.Show", M(typeof(EFT.UI.Quests.MainQuestUnreadWarning), "Show", -1), nameof(PostQuestWarningShow), 0.15);
 
+        // PrepareItems reentrancy diagnostics (profiling only): catch grid mutations during the
+        // item-view creation loop (searchable-container search completion).
+        try
+        {
+            harmony.Patch(M(typeof(GridView), "PrepareItems", 0),
+                prefix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(PreparePrefix))),
+                postfix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(PreparePostfix))),
+                finalizer: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(PrepareFinalizer))));
+            PatchMutation(harmony, typeof(Grid), "PlaceItem", "Grid.PlaceItem", nameof(PreGridPlaceItem));
+            PatchMutation(harmony, typeof(Grid), "RemoveItem", "Grid.RemoveItem", nameof(PreGridRemoveItem));
+            PatchMutation(harmony, typeof(Grid), "RemoveAll", "Grid.RemoveAll", nameof(PreGridRemoveAll));
+            PatchMutation(harmony, typeof(Grid), "AddInternal", "Grid.AddInternal", nameof(PreGridAddInternal));
+            PatchMutation(harmony, typeof(Grid), "RemoveInternal", "Grid.RemoveInternal", nameof(PreGridRemoveInternal));
+            PatchMutation(harmony, typeof(GridItemCollection), "Add", "GridItemCollection.Add", nameof(PreGicAdd));
+            PatchMutation(harmony, typeof(GridItemCollection), "Remove", "GridItemCollection.Remove", nameof(PreGicRemove));
+            var createItemView = M(typeof(GridView), "CreateItemView", 4);
+            if (createItemView != null)
+                harmony.Patch(createItemView, prefix: new HarmonyMethod(AccessTools.Method(typeof(Diag), nameof(PreGridCreateItemView))));
+            statuses["diag prepare mutation guard"] = "ok";
+        }
+        catch (Exception ex) { statuses["diag prepare mutation guard"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
+
         // Close-frame breakdown (dev diagnostics only).
         Timed(harmony, statuses, "PlayerInventoryController.SetNextProcessLocked", M(typeof(EFT.Player.PlayerInventoryController), "SetNextProcessLocked", -1), nameof(PostSetNextLocked), 0.12);
         Timed(harmony, statuses, "RaidBattleUIScreenController.ShowAction", M(typeof(EftBattleUIScreen.RaidBattleUIScreenController), "ShowAction", -1), nameof(PostRaidHudShowAction), 0.12);
@@ -131,6 +153,119 @@ internal static class Diag
             }
             catch (Exception ex) { statuses["diag get_activeSelf stats"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
         }
+    }
+
+    private static void PatchMutation(Harmony harmony, Type type, string name, string label, string prefix)
+    {
+        var target = M(type, name, -1);
+        if (target == null) return;
+        harmony.Patch(target, prefix: new HarmonyMethod(AccessTools.Method(typeof(Diag), prefix)));
+    }
+
+    private static int _prepareDepth;
+
+    public static void PreparePrefix(GridView __instance)
+    {
+        try
+        {
+            _prepareDepth++;
+            if (_prepareDepth == 1 && __instance != null)
+            {
+                int count = -1;
+                try { count = __instance.Grid?.ItemCollection?.Count ?? -1; } catch { }
+                var g = __instance.Grid;
+                ulong gp = 0;
+                try { if (g != null) gp = (ulong)g.Pointer.ToInt64(); } catch { }
+                ContainersPoolRuntime.LogNote("diag", $"prepare-enter f={Time.frameCount} grid=0x{gp:X} count={count}");
+            }
+        }
+        catch { }
+    }
+
+    public static void PreparePostfix()
+    {
+        try { if (_prepareDepth > 0) _prepareDepth--; } catch { }
+    }
+
+    public static void PrepareFinalizer(Exception? __exception)
+    {
+        try
+        {
+            if (__exception != null)
+                ContainersPoolRuntime.LogNote("diag", $"prepare-exception f={Time.frameCount} depth={_prepareDepth} {__exception.GetType().Name}: {__exception.Message}");
+            _prepareDepth = 0;
+        }
+        catch { }
+    }
+
+    private static void LogGridMutation(string what, Item? item, IntPtr gridPtr)
+    {
+        try
+        {
+            if (_prepareDepth <= 0) return;
+            string id = "?";
+            try { if (item != null) id = item.StringTemplateId ?? "?"; } catch { }
+            string stack = "";
+            try { stack = Environment.StackTrace ?? ""; } catch { }
+            if (stack.Length > 900) stack = stack.Substring(0, 900);
+            ContainersPoolRuntime.LogNote("diag", $"prepare-mutation f={Time.frameCount} depth={_prepareDepth} {what} item={id} grid=0x{gridPtr.ToInt64():X} stack={stack.Replace('\n', '|').Replace('\r', ' ')}");
+        }
+        catch { }
+    }
+
+    public static void PreGridPlaceItem(Grid __instance, Item item, LocationInGrid location)
+    {
+        IntPtr p = IntPtr.Zero; try { if (__instance != null) p = __instance.Pointer; } catch { }
+        LogGridMutation("Grid.PlaceItem", item, p);
+    }
+
+    public static void PreGridRemoveItem(Grid __instance, Item item, LocationInGrid location, bool updateSpaceBuffer)
+    {
+        IntPtr p = IntPtr.Zero; try { if (__instance != null) p = __instance.Pointer; } catch { }
+        LogGridMutation("Grid.RemoveItem", item, p);
+    }
+
+    public static void PreGridRemoveAll(Grid __instance)
+    {
+        IntPtr p = IntPtr.Zero; try { if (__instance != null) p = __instance.Pointer; } catch { }
+        LogGridMutation("Grid.RemoveAll", null, p);
+    }
+
+    public static void PreGridAddInternal(Grid __instance, Item item, LocationInGrid location, bool simulate, bool ignoreRestrictions)
+    {
+        IntPtr p = IntPtr.Zero; try { if (__instance != null) p = __instance.Pointer; } catch { }
+        LogGridMutation($"Grid.AddInternal(sim={simulate})", item, p);
+    }
+
+    public static void PreGridRemoveInternal(Grid __instance, Item item, bool simulate, bool ignoreRestrictions)
+    {
+        IntPtr p = IntPtr.Zero; try { if (__instance != null) p = __instance.Pointer; } catch { }
+        LogGridMutation($"Grid.RemoveInternal(sim={simulate})", item, p);
+    }
+
+    public static void PreGridCreateItemView(GridView __instance, Item item, LocationInGrid location, ItemUiContext itemUiContext, IItemOwner itemOwner)
+    {
+        try
+        {
+            if (_prepareDepth <= 0) return;
+            string id = "?";
+            try { if (item != null) id = item.StringTemplateId ?? "?"; } catch { }
+            IntPtr g = IntPtr.Zero; try { if (__instance != null) g = __instance.Pointer; } catch { }
+            ContainersPoolRuntime.LogNote("diag", $"prepare-create f={Time.frameCount} depth={_prepareDepth} item={id} view=0x{g.ToInt64():X}");
+        }
+        catch { }
+    }
+
+    public static void PreGicAdd(GridItemCollection __instance, Item item, Grid grid, LocationInGrid location)
+    {
+        IntPtr p = IntPtr.Zero; try { if (grid != null) p = grid.Pointer; } catch { }
+        LogGridMutation("GridItemCollection.Add", item, p);
+    }
+
+    public static void PreGicRemove(GridItemCollection __instance, Item item, Grid grid)
+    {
+        IntPtr p = IntPtr.Zero; try { if (grid != null) p = grid.Pointer; } catch { }
+        LogGridMutation("GridItemCollection.Remove", item, p);
     }
 
     private static MethodBase? M(Type t, string name, int argc)

@@ -472,8 +472,51 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   - Only raw string remnants matching keywords are metadata field names (`_playerPrebuildState`, etc.),
     `System.Diagnostics` and the `TSB_PROFILING` symbol inside `[Conditional]` attribute metadata (no runtime effect).
   - Profiling build for reference: 153,088 bytes, SHA256 `AA80A8C032E2465ECB95DAA7423BD932D310066ACC2D33B5E65C013F53FA5302`.
-- Step 3 compatibility mods (DynamicMaps, HealthyInventory, LiveGearPreview) and a final release re-build/audit
-  follow after this step.
+### DynamicMaps compatibility (Step 3)
+- DynamicMaps 1.4.1 (`com.mpstark.dynamicmaps`) uses SPT `ModulePatch` (Harmony) for its patches, e.g.
+  `GameWorld.OnGameStarted` postfix, `RaidBattleUIScreenController.ShowAction`, `CommonUI.Awake`,
+  `MapScreen.Show`/`Close` replacement and loot events; no direct hook overlap with TSB.
+- Conflict found: `DynamicMaps.UI.Components.MapPeekComponent.Update` checks
+  `inventoryScreen.gameObject.activeInHierarchy` every frame to hide the minimap/peek while the inventory
+  is open. TSB keeps the raid `InventoryScreen` root active off-canvas from deploy warm through kept closes
+  (and replaces `UIScreen.HideGameObject` with an off-canvas move), so DynamicMaps saw the inventory as
+  permanently open and would leave the minimap/peek disabled for the whole raid.
+- Fix (`DynamicMapsCompat.cs`): lazily detected at raid world start. For DynamicMaps 1.4.x a Harmony
+  transpiler on `DynamicMaps.UI.Components.MapPeekComponent.Update` replaces the two
+  `UnityEngine.GameObject::get_activeInHierarchy` callvirts with
+  `ContainersPoolRuntime.IsActiveInHierarchyForDynamicMaps(GameObject)`. The helper returns false only for
+  TSB's tracked off-canvas screen while deploy-warmed (`_screenWarmMoved` + `_screenWarmGoKey`) or kept
+  closed (`(_screenMoved || _screenKept)` + `_screenGoKey`) and returns the real `activeInHierarchy` for all
+  other objects. Fallback for other DynamicMaps versions / missing call site / exception:
+  `DynamicMapsCompat.NoRootKeepAlive` skips screen warm, player prebuild and quest-warning prebuild and
+  disables the screen keep-alive paths (`NoteCloseAction`, `TryKeepScreenOnClose`, `TryFastShowScreen`,
+  `TryKeepInventoryScreenOnHide`/`OnShow`), leaving the screen root vanilla inactive.
+- Verified in profiling raids (profiling build with shim, 159,744 bytes): log
+  `compat: dynamicmaps: version 1.4.1.0, activeInHierarchy shim applied to MapPeekComponent.Update (2 call(s))`;
+  helper logged once for the deploy-warmed screen and once for the kept-closed screen. User confirmed
+  minimap visible/working, hidden while inventory open and restored after close, peek hotkey working, Map
+  tab showing DynamicMaps map, switching back to Gear, corpse/container/loot flows normal; no mod or
+  DynamicMaps errors (event log had 82 inventory events across the first test, 54 in the quick double-check).
+- Known issue - minimap close stutter: with minimap enabled, inventory close worst frame lands on the frame
+  after close: one raid showed ~23.9-26.9 ms (delta +17-19; `Update.ScriptRunBehaviourUpdate` 13.7-16.5 ms +
+  `PlayerUpdateCanvases` 5.0-6.1 ms), a second Factory raid ~14.97-17.49 ms (delta +8-11; 7.3-9.4 + 5.3-5.8 ms).
+  With minimap hidden, closes are ~9.0-9.5 ms (delta +2.5-3). TSB close side effects are 0.8-1.4 ms; the
+  spike is DynamicMaps `RequestMode(Mini)` re-show work (map-def reload, reparent/activation, map-view/canvas
+  rebuild) triggered once the shim reports the inventory closed. A clean fix needs patching DynamicMaps
+  `RequestMode`/`HideDisplay` to park the minimap alive-hidden instead of teardown; deferred/out of scope.
+- BepInEx Configuration Manager (F12) observation: while the config menu was open (matching
+  `com.mpstark.dynamicmaps.cfg` save at 18:59:57 in the first DynamicMaps run), free-frame stutters occurred
+  roughly every 1.1 s: 35-93 ms frames, mostly `PostLateUpdate.FinishFrameRendering` 30-74 ms plus occasional
+  `PreUpdate.IMGUISendQueuedEvents` 68.9 ms, `TimeUpdate.WaitForLastPresentationAndUpdateTime` 23-25 ms,
+  `PreLateUpdate.UIElementsUpdatePanels` 63 ms and `PostLateUpdate.ClearImmediateRenderers` 51 ms; heap grew
+  +44-86 MB between stutters and dropped ~100 MB on GC-count increments (~0.5 MB/frame managed allocation).
+  No TSB hook/timing activity in those frames; external Configuration Manager IMGUI allocation churn (more
+  settings with DynamicMaps installed), not a TSB regression.
+- Other observed cold spikes in the DynamicMaps session (outside TSB scope): first Tasks tab open f=6387
+  = 69.4 ms (`TabGroup.SelectTabInternal` 61.7 + `Tasks Panel` SetActive 9.8 ms); first-time raid end/loading
+  frames in the second run (`FixedUpdate.ScriptRunBehaviourFixedUpdate` 188.6 ms, `WaitForLastPresentation`
+  37 ms, `UIElementsRenderBatchModeOffscreen` 42.1 ms).
+- HealthyInventory and LiveGearPreview compatibility tests and final release rebuild/re-audit follow.
 
 ## Useful tools (outside repo, in temp)
 

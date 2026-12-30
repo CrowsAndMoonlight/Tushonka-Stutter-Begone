@@ -297,15 +297,21 @@ internal static class Diag
     public static void PostEquipBuildShow(long __state) => Log(__state, "EquipmentBuildPanel.Show", 0.25);
     public static void PostCloseAllWindows(long __state) => Log(__state, "ItemUiContext.CloseAllWindows", 0.25);
 
+    private static int _saFrame = -1;
+    private static double _saFrameMs;
+
     public static void PostSetActive(long __state, GameObject __instance, bool value)
     {
         try
         {
             double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+            int f = Time.frameCount;
+            if (f != _saFrame) { _saFrame = f; _saFrameMs = 0; }
+            _saFrameMs += ms;
             if (ms < 0.25) return;
             string nm = "?";
             try { nm = __instance != null ? __instance.name : "null"; } catch { }
-            ContainersPoolRuntime.LogNote("timing", $"GameObject.SetActive[{nm}, {value}]= {ms:F2}ms f={Time.frameCount}");
+            ContainersPoolRuntime.LogNote("timing", $"GameObject.SetActive[{nm}, {value}]= {ms:F2}ms f={f}");
         }
         catch { }
     }
@@ -350,6 +356,8 @@ internal static class Diag
     {
         try
         {
+            if (_saFrame >= 0 && _saFrame != Time.frameCount && _saFrameMs >= 1.0)
+                ContainersPoolRuntime.LogNote("timing", $"GameObject.SetActive total= {_saFrameMs:F2}ms f={_saFrame}");
             if (_asWindowFrames >= 300)
             {
                 ContainersPoolRuntime.LogNote("timing", $"get_activeSelf stats: calls/frame avg={_asWindowCalls / (double)_asWindowFrames:F1} max={_asMaxFrameCalls} time/frame avg={_asWindowMs / _asWindowFrames:F3}ms total={_asWindowMs:F2}ms over {_asWindowFrames} frames");

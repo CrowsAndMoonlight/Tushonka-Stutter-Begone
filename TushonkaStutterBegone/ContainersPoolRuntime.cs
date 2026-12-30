@@ -1028,6 +1028,9 @@ internal static class ContainersPoolRuntime
                 _screenWarmState = 1;
                 _screenWarmOffFrame = frame + 1;
                 _screenWarmDoneFrame = frame;
+                // Resolve+cache the screen CanvasGroup now: the first close's GetComponent<CanvasGroup>()
+                // costs ~2 ms on the close frame.
+                try { GetScreenCanvasGroup(found); } catch { }
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 LogNote("timing", $"prewarm: InventoryScreen off-canvas activation in {ms:F1}ms");
                 return;
@@ -1074,6 +1077,7 @@ internal static class ContainersPoolRuntime
             if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
             if (PendingClose.Count > 0 || DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0 || ParkedKills.Count > 0) return;
             if (Time.frameCount <= _urgentCloseUntilFrame) return;
+            if (!HudKeepAliveRuntime.Tracked) HudKeepAliveRuntime.PrewarmTrackHud();
             TryStartPlayerPrebuild();
             return;
         }
@@ -1242,6 +1246,27 @@ internal static class ContainersPoolRuntime
                 }
             }
             catch (Exception ex) { NoteError("prebuild-activate", ex); }
+            // First-call warm-ups for the close path: CameraManager.Blur(false) (~1.8 ms cold) and
+            // PlayerInventoryController.SetNextProcessLocked (~0.6 ms cold; setting false is a no-op).
+            try
+            {
+                long tw = System.Diagnostics.Stopwatch.GetTimestamp();
+                CameraManager.Instance?.Blur(false, 0.5f);
+                double wms = (System.Diagnostics.Stopwatch.GetTimestamp() - tw) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                LogNote("timing", $"prewarm: CameraManager.Blur(false) in {wms:F1}ms");
+            }
+            catch (Exception ex) { NoteError("prebuild-blur-warm", ex); }
+            try
+            {
+                if (invCtrl is EFT.Player.PlayerInventoryController pic)
+                {
+                    long tw = System.Diagnostics.Stopwatch.GetTimestamp();
+                    pic.SetNextProcessLocked(false);
+                    double wms = (System.Diagnostics.Stopwatch.GetTimestamp() - tw) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    LogNote("timing", $"prewarm: SetNextProcessLocked warm in {wms:F1}ms");
+                }
+            }
+            catch (Exception ex) { NoteError("prebuild-lock-warm", ex); }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             _playerPrebuildStartTicks = t0;
             Il2CppSystem.Threading.Tasks.Task? task = null;
@@ -1511,6 +1536,7 @@ internal static class ContainersPoolRuntime
     private static void KcBegin()
     {
         _kcStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        _kcStepStart = _kcStart;
     }
 
     private static void KcMark(string step)
@@ -2291,9 +2317,6 @@ internal static class ContainersPoolRuntime
     /// </summary>
     internal static bool TryKeepScreenOnClose(InventoryScreen? screen)
     {
-#if TSB_PROFILING
-        _kcStepStart = _kcStart;
-#endif
         bool keep = _keepThisClose;
         _keepThisClose = false;
         if (!_enabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;

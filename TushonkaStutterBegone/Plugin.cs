@@ -163,8 +163,10 @@ public sealed class Plugin : BasePlugin
             prefix: nameof(Patches.SearchableGridsCleanupPrefix),
             useDefaultFinalizer: false);
 
+        var gridViewCloneTarget = AccessTools.Method(typeof(GeneratedGridsView), "_Show_b__1_0")
+            ?? AccessTools.Method(typeof(GeneratedGridsView), "<Show>b__1_0");
         TryPatch(harmony, statuses, "GeneratedGridsView.Show grid clone",
-            AccessTools.Method(typeof(GeneratedGridsView), "<Show>b__1_0"),
+            gridViewCloneTarget,
             prefix: nameof(Patches.GeneratedGridViewCreatePrefix),
             postfix: nameof(Patches.GeneratedGridViewCreatePostfix),
             useDefaultFinalizer: false);
@@ -184,6 +186,16 @@ public sealed class Plugin : BasePlugin
         TryPatch(harmony, statuses, "GridView.Close",
             AccessTools.Method(typeof(GridView), "Close"),
             prefix: nameof(Patches.GridViewClosePrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "SlotView.CreateItemView",
+            AccessTools.Method(typeof(SlotView), "CreateItemView", new[] { typeof(Item), typeof(IItemOwner) }),
+            prefix: nameof(Patches.SlotCreateItemViewPrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "SlotView.Close",
+            AccessTools.Method(typeof(SlotView), "Close"),
+            prefix: nameof(Patches.SlotViewClosePrefix),
             useDefaultFinalizer: false);
 
         TryPatch(harmony, statuses, "SimpleStashPanel.Show",
@@ -253,6 +265,9 @@ public sealed class Plugin : BasePlugin
             statuses.TryGetValue("GridView.Show", out var gsStatus) && gsStatus == "ok"
             && statuses.TryGetValue("GridView.CreateItemView", out var gciStatus) && gciStatus == "ok"
             && statuses.TryGetValue("GridView.Close", out var gvcStatus) && gvcStatus == "ok");
+        ContainersPoolRuntime.EnableSlotDeferral(
+            statuses.TryGetValue("SlotView.CreateItemView", out var scStatus) && scStatus == "ok"
+            && statuses.TryGetValue("SlotView.Close", out var svcStatus) && svcStatus == "ok");
 
 #if TSB_PROFILING
         if (profilingOn)

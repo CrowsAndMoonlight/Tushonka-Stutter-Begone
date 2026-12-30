@@ -393,6 +393,18 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-close-prefix", ex); }
     }
 
+    internal static bool SlotCreateItemViewPrefix(SlotView __instance, Item item, IItemOwner? itemOwner)
+    {
+        try { return !ContainersPoolRuntime.TryDeferSlotItemView(__instance, item, itemOwner); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("slot-create-prefix", ex); return true; }
+    }
+
+    internal static void SlotViewClosePrefix(SlotView __instance)
+    {
+        try { ContainersPoolRuntime.CancelDeferredSlotIconsForSlot(__instance != null ? __instance.Pointer : IntPtr.Zero); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("slot-close-prefix", ex); }
+    }
+
     internal static bool SimpleStashShowPrefix(SimpleStashPanel __instance, CompoundItem item)
     {
         try

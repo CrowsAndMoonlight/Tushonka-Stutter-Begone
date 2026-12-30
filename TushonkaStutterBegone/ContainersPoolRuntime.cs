@@ -75,11 +75,18 @@ internal static class ContainersPoolRuntime
     // uses for items added to an open grid) in small time-budgeted batches on the following quiet frames.
     private static readonly List<DeferredItemView> DeferredItemViews = new();
     private static bool _gridDeferOk;
+    // Deferred plain equipment-slot icon views (corpse EquipmentTab clone / dogtag slot): inside a heavy
+    // in-raid loot Show, plain SlotView.CreateItemView calls are queued and run on following quiet frames.
+    private static readonly List<DeferredSlotItemView> DeferredSlotIcons = new();
+    private static bool _slotDeferOk;
+    private static bool _deferSlotCreating;
+    private const int DeferredSlotIconMaxQueue = 64;
     // > 0 while inside an in-raid container Show (corpse rebuild, container loot, player ContainersPanel):
     // grid item-view creation inside it may be deferred across the following quiet frames.
     private static int _lootDeferScope;
     private static int _lootDeferScopeFrame;
     private static int _lootDeferImmediateLeft;
+    private static bool _lootDeferHeavy;
     private static bool _simpleShowDeferArmed;
     private static bool _containersShowDeferArmed;
     private static IntPtr _deferWindowGridKey;
@@ -98,6 +105,13 @@ internal static class ContainersPoolRuntime
         public GridView Grid;
         public Item Item;
         public ItemUiContext ItemUiContext;
+        public IItemOwner ItemOwner;
+    }
+
+    private struct DeferredSlotItemView
+    {
+        public SlotView SlotView;
+        public Item Item;
         public IItemOwner ItemOwner;
     }
     private static readonly HashSet<string> Logged = new();
@@ -2491,10 +2505,13 @@ internal static class ContainersPoolRuntime
             panel._containerNamePanel.SetActive(!ReferenceEquals(owner, inventoryController));
             panel._complexPanel.SetActive(true);
             EnterLootDeferScope();
-            try { panel._containersPanel.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true); }
+            try
+            {
+                panel._containersPanel.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);
+                tab!.transform.SetAsFirstSibling();
+                tab.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);
+            }
             finally { ExitLootDeferScope(); }
-            tab!.transform.SetAsFirstSibling();
-            tab.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);
             itemUiContext.RegisterView(panel._equipmentContext);
             var captured = panel;
             panel.UI.AddDisposable(new Action(() =>
@@ -3360,9 +3377,18 @@ internal static class ContainersPoolRuntime
         _gridDeferOk = enabled;
     }
 
+    internal static void EnableSlotDeferral(bool enabled)
+    {
+        _slotDeferOk = enabled;
+    }
+
     internal static void EnterLootDeferScope()
     {
-        if (_lootDeferScope == 0) _lootDeferImmediateLeft = DeferredImmediateViewsPerOpen;
+        if (_lootDeferScope == 0)
+        {
+            _lootDeferImmediateLeft = DeferredImmediateViewsPerOpen;
+            _lootDeferHeavy = false;
+        }
         _lootDeferScope++;
         _lootDeferScopeFrame = Time.frameCount;
     }
@@ -3375,7 +3401,7 @@ internal static class ContainersPoolRuntime
     /// <summary>Called from the SimpleStashPanel.Show prefix when the original Show will run in raid.</summary>
     internal static void OnSimpleStashShowEnter()
     {
-        if (!_enabled || !_gridDeferOk || !IsTrackedRaidScreenAlive() || _simpleShowDeferArmed) return;
+        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _simpleShowDeferArmed) return;
         _simpleShowDeferArmed = true;
         EnterLootDeferScope();
     }
@@ -3390,7 +3416,7 @@ internal static class ContainersPoolRuntime
     /// <summary>Called from the ContainersPanel.Show prefix when the original Show will run in raid.</summary>
     internal static void OnContainersShowEnter()
     {
-        if (!_enabled || !_gridDeferOk || !IsTrackedRaidScreenAlive() || _containersShowDeferArmed) return;
+        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _containersShowDeferArmed) return;
         _containersShowDeferArmed = true;
         EnterLootDeferScope();
     }
@@ -3421,6 +3447,7 @@ internal static class ContainersPoolRuntime
                 return;
             }
             _lootDeferImmediateLeft -= immediate;
+            _lootDeferHeavy = true;
             _deferWindowGridKey = gv.Pointer;
             _deferWindowFrame = Time.frameCount;
             _deferImmediateLeft = immediate;
@@ -3490,15 +3517,58 @@ internal static class ContainersPoolRuntime
         catch (Exception ex) { NoteError("defer-cancel", ex); }
     }
 
+    /// <summary>
+    /// SlotView.CreateItemView prefix: inside an in-raid loot/container Show that already deferred grid
+    /// item views (heavy open), plain equipment-slot icon views are queued and created on following quiet
+    /// frames instead. SearchableSlotView (container icons with search overlay state) and derived slot
+    /// views stay in-frame.
+    /// </summary>
+    internal static bool TryDeferSlotItemView(SlotView? slotView, Item? item, IItemOwner? itemOwner)
+    {
+        if (!_enabled || !_slotDeferOk || _deferSlotCreating || slotView == null || item == null) return false;
+        if (slotView.Pointer == IntPtr.Zero || item.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (_lootDeferScope <= 0 || !_lootDeferHeavy) return false;
+            if (slotView.GetType() != typeof(SlotView)) return false;
+            if (DeferredSlotIcons.Count >= DeferredSlotIconMaxQueue) return false;
+            DeferredSlotIcons.Add(new DeferredSlotItemView
+            {
+                SlotView = slotView,
+                Item = item,
+                ItemOwner = itemOwner!,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("defer-slot", ex);
+            return false;
+        }
+    }
+
+    internal static void CancelDeferredSlotIconsForSlot(IntPtr slotKey)
+    {
+        if (DeferredSlotIcons.Count == 0 || slotKey == IntPtr.Zero) return;
+        try
+        {
+            for (int i = DeferredSlotIcons.Count - 1; i >= 0; i--)
+                if (DeferredSlotIcons[i].SlotView != null && DeferredSlotIcons[i].SlotView.Pointer == slotKey) DeferredSlotIcons.RemoveAt(i);
+        }
+        catch (Exception ex) { NoteError("defer-slot-cancel", ex); }
+    }
+
     internal static void ClearDeferredItemViews()
     {
         DeferredItemViews.Clear();
+        DeferredSlotIcons.Clear();
         _deferWindowGridKey = IntPtr.Zero;
         _deferWindowFrame = 0;
         _deferImmediateLeft = 0;
         _lootDeferScope = 0;
         _lootDeferScopeFrame = 0;
         _lootDeferImmediateLeft = 0;
+        _lootDeferHeavy = false;
         _simpleShowDeferArmed = false;
         _containersShowDeferArmed = false;
     }
@@ -3520,6 +3590,23 @@ internal static class ContainersPoolRuntime
         return true;
     }
 
+    private static bool CreateDeferredSlotIcon(ref DeferredSlotItemView e)
+    {
+        var sv = e.SlotView;
+        if (sv == null || sv.Pointer == IntPtr.Zero || sv.m_CachedPtr == IntPtr.Zero) return false;
+        if (e.Item == null || e.Item.Pointer == IntPtr.Zero) return false;
+        if (sv.ItemView != null) return false; // view already exists (e.g. slot add handler)
+        var slot = sv.Slot;
+        if (slot == null || slot.Pointer == IntPtr.Zero) return false;
+        var contained = slot.ContainedItem;
+        if (contained == null || contained.Pointer != e.Item.Pointer) return false; // item gone/changed
+        if (!sv._isOpen) return false;
+        _deferSlotCreating = true;
+        try { sv.CreateItemView(e.Item, e.ItemOwner); }
+        finally { _deferSlotCreating = false; }
+        return true;
+    }
+
     private static void TickDeferredItemViews()
     {
         try
@@ -3532,10 +3619,11 @@ internal static class ContainersPoolRuntime
             {
                 _lootDeferScope = 0;
                 _lootDeferImmediateLeft = 0;
+                _lootDeferHeavy = false;
                 _simpleShowDeferArmed = false;
                 _containersShowDeferArmed = false;
             }
-            if (!_enabled || DeferredItemViews.Count == 0) return;
+            if (!_enabled || (DeferredItemViews.Count == 0 && DeferredSlotIcons.Count == 0)) return;
             if (Time.unscaledDeltaTime * 1000.0 > DeferredItemViewQuietMs) return;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             while (DeferredItemViews.Count > 0)
@@ -3548,6 +3636,15 @@ internal static class ContainersPoolRuntime
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= DeferredItemViewBudgetMs) return;
             }
+            while (DeferredSlotIcons.Count > 0)
+            {
+                var e = DeferredSlotIcons[0];
+                DeferredSlotIcons.RemoveAt(0);
+                try { CreateDeferredSlotIcon(ref e); }
+                catch (Exception ex) { NoteError("deferred-slot-create", ex); }
+                double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (elapsed >= DeferredItemViewBudgetMs) return;
+            }
         }
         catch (Exception ex)
         {
@@ -3556,12 +3653,12 @@ internal static class ContainersPoolRuntime
     }
 
     /// <summary>
-    /// Creates every queued deferred item view synchronously (used before the corpse is held closed or
-    /// reused so the kept UI is complete; normally the queue is already empty by then).
+    /// Creates every queued deferred item/slot view synchronously (used before the corpse is held closed or
+    /// reused so the kept UI is complete; normally the queues are already empty by then).
     /// </summary>
     private static void FlushDeferredItemViews()
     {
-        if (DeferredItemViews.Count == 0) return;
+        if (DeferredItemViews.Count == 0 && DeferredSlotIcons.Count == 0) return;
         try
         {
             while (DeferredItemViews.Count > 0)
@@ -3571,6 +3668,13 @@ internal static class ContainersPoolRuntime
                 DeferredItemViews.RemoveAt(last);
                 try { CreateDeferredItemView(ref e); }
                 catch (Exception ex) { NoteError("deferred-flush", ex); }
+            }
+            while (DeferredSlotIcons.Count > 0)
+            {
+                var e = DeferredSlotIcons[0];
+                DeferredSlotIcons.RemoveAt(0);
+                try { CreateDeferredSlotIcon(ref e); }
+                catch (Exception ex) { NoteError("deferred-flush-slot", ex); }
             }
         }
         catch (Exception ex)

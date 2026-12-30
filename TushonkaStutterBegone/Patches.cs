@@ -143,6 +143,7 @@ internal static class Patches
             ContainersPoolRuntime.NoteItemsPanelShow(__instance, lootItem, inRaid);
             ContainersPoolRuntime.OnItemsPanelOpenRequest(lootItem, inRaid);
             ContainersPoolRuntime.BeginItemsPanelShow(__instance);
+            ContainersPoolRuntime.BeginItemsPanelShowScope();
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("items-show", ex); }
 
@@ -161,7 +162,11 @@ internal static class Patches
 
     internal static void ItemsPanelShowPostfix(ItemsPanel __instance)
     {
-        try { ContainersPoolRuntime.EndItemsPanelShow(); }
+        try
+        {
+            ContainersPoolRuntime.EndItemsPanelShowScope();
+            ContainersPoolRuntime.EndItemsPanelShow();
+        }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("items-show-post", ex); }
     }
 
@@ -284,6 +289,20 @@ internal static class Patches
     {
         try { return !ContainersPoolRuntime.TryKeepPrebuiltQuestWarningOnClose(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("quest-warning-close", ex); return true; }
+    }
+
+    internal static bool TabDeselectPrefix(Tab __instance, ref Il2CppSystem.Threading.Tasks.Task<bool> __result)
+    {
+        try
+        {
+            if (ContainersPoolRuntime.TrySkipPrebuiltGearDeselect(__instance, out var completed) && completed != null)
+            {
+                __result = completed;
+                return false;
+            }
+        }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("tab-deselect", ex); }
+        return true;
     }
 
     internal static bool UiElementClosePrefix(UIElement __instance)

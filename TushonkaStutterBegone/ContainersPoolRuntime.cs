@@ -38,6 +38,7 @@ internal static class ContainersPoolRuntime
         public int Slot;
         public IntPtr LastPanel;
         public bool Free = true;
+        public bool NeedsClose;
         public bool HasPocketsBaseSpacing;
         public float PocketsBaseSpacing;
     }
@@ -45,6 +46,12 @@ internal static class ContainersPoolRuntime
     // Keyed by SlotView native pointer.
     private static readonly Dictionary<IntPtr, PooledEntry> Pool = new();
     private static readonly Dictionary<IntPtr, Queue<EquipmentSlot>> PrewarmQueues = new();
+    // Deferred teardown: slot views detached from a non-player ContainersPanel are closed one at a
+    // time on quiet idle frames instead of synchronously inside the next panel Show (TryReuse).
+    private static readonly Queue<IntPtr> PendingClose = new();
+    private static int _pendingCloseDelayFrames;
+    private const int PendingCloseDelayFrames = 2;
+    private const float DeferredCloseQuietMs = 8.8f;
     // Pooled ContainedGridsView instances (the per-container grid layouts created by
     // SearchableItemView.Show): keyed by layout template name ("L:<LayoutName>") or fallback prefab pointer.
     private static readonly Dictionary<string, List<ContainedGridsView>> GridPool = new();
@@ -167,6 +174,10 @@ internal static class ContainersPoolRuntime
     private static bool _complexPanelMoved;
     private static Vector3 _complexPanelHomeLocalPos;
     private static bool _complexPanelShown;
+    // The corpse clone EquipmentTab.Hide (~2-2.4 ms) is deferred to an idle frame after corpse close and
+    // flushed synchronously if the next corpse opens before it ran.
+    private static bool _corpseTabHidePending;
+    private static int _corpseTabHideDelay;
 
     // Container loot (SimpleStashPanel shown by the raid ItemsPanel) tracking, used to keep it open across
     // the Gear <-> Health top-level tab switch like the corpse loot panel.
@@ -194,6 +205,8 @@ internal static class ContainersPoolRuntime
         RestoreItemsPanelIfNeeded();
         RestoreAuxPanelsIfNeeded();
         ClearGridPool(true);
+        PendingClose.Clear();
+        _pendingCloseDelayFrames = 0;
         _tabSwitchKeepLoot = false;
         _tabSwitchKeepLootFrame = 0;
         _inItemsPanelCloseDispose = false;
@@ -251,6 +264,8 @@ internal static class ContainersPoolRuntime
         _complexPanelKey = IntPtr.Zero;
         _complexPanelRef = null;
         _corpseTab = null;
+        _corpseTabHidePending = false;
+        _corpseTabHideDelay = 0;
         _corpsePrewarmPending = false;
         _corpsePrewarmNextFrame = 0;
         _worldRef = null;
@@ -325,6 +340,7 @@ internal static class ContainersPoolRuntime
         if (_simpleKeptForTabSwitch && Time.frameCount - _simpleKeptFrame > 300) _simpleKeptForTabSwitch = false;
         // _quickKept intentionally has no frame expiry: it bridges the whole closed period (can be minutes
         // in raid) until the next ItemsPanel.Show consumes it, or a normal Hide/Show/reset clears it.
+        TickPendingClose();
         TickHudQuickKeep();
         TickCorpsePrewarm();
         TickGridPrewarm();
@@ -359,6 +375,66 @@ internal static class ContainersPoolRuntime
         {
             _prewarmScheduled = false;
             LogOnce("prewarm-tick", $"prewarm tick failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void FlushCorpseTabHide(string reason)
+    {
+        if (!_corpseTabHidePending) return;
+        _corpseTabHidePending = false;
+        _corpseTabHideDelay = 0;
+        var tab = _corpseTab;
+        if (!IsAliveTab(tab)) return;
+        try { tab!.Hide(); }
+        catch (Exception ex) { NoteError("corpse-tabhide-" + reason, ex); }
+    }
+
+    private static void TickPendingClose()
+    {
+        if (_corpseTabHidePending)
+        {
+            if (_corpseTabHideDelay > 0) { _corpseTabHideDelay--; return; }
+            try
+            {
+                if (Time.unscaledDeltaTime * 1000.0 <= DeferredCloseQuietMs) FlushCorpseTabHide("deferred");
+            }
+            catch (Exception ex) { NoteError("pending-tabhide", ex); }
+            return; // one unit of deferred work per frame
+        }
+        if (PendingClose.Count == 0)
+        {
+            _pendingCloseDelayFrames = 0;
+            return;
+        }
+        if (_pendingCloseDelayFrames > 0)
+        {
+            _pendingCloseDelayFrames--;
+            return;
+        }
+        try
+        {
+            // Only tear down on a frame that was already at or below the normal frame time, and only one
+            // pooled view per frame, so the deferred close never turns into its own recurring spike.
+            if (Time.unscaledDeltaTime * 1000.0 > DeferredCloseQuietMs) return;
+            while (PendingClose.Count > 0)
+            {
+                IntPtr key = PendingClose.Dequeue();
+                if (!Pool.TryGetValue(key, out var entry)) continue;
+                if (!entry.NeedsClose) continue;
+                entry.NeedsClose = false;
+                if (!entry.Free) continue;
+                if (!IsAlive(entry.View))
+                {
+                    Pool.Remove(key);
+                    continue;
+                }
+                CloseQuietly(entry.View);
+                return; // one view per idle frame
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("pending-close", ex);
         }
     }
 
@@ -1894,6 +1970,9 @@ internal static class ContainersPoolRuntime
             if (!IsTrackedRaidScreenAlive()) { LogOnce("corpse-miss-screen", "corpse: reuse miss (raid screen not alive)"); return false; }
             if (_complexPanelKey != panel.Pointer) { LogOnce("corpse-miss-key", $"corpse: reuse miss (panel key changed 0x{_complexPanelKey.ToInt64() & 0xFFFFFF:X} -> 0x{panel.Pointer.ToInt64() & 0xFFFFFF:X})"); return false; }
 
+            // A deferred clone-tab Hide from the previous corpse close must finish before the tab is re-shown.
+            FlushCorpseTabHide("show");
+
             // Gear <-> Health top-level tab switch: the same corpse loot panel stayed displayed because the
             // preceding ComplexStashPanel.Close (and UnConfigure) was skipped; skip this Show as well so the
             // panel is neither rebuilt nor shown twice (which duplicated container slot views).
@@ -1978,6 +2057,7 @@ internal static class ContainersPoolRuntime
             _complexPanelMoved = false;
             _complexPanelShown = true;
             _complexKeptForTabSwitch = false;
+            _corpseTabHidePending = false;
             if (_tabSwitchKeepLoot) _tabSwitchKeepLoot = false;
         }
         catch (Exception ex)
@@ -2034,6 +2114,8 @@ internal static class ContainersPoolRuntime
                 _complexPanelKey = IntPtr.Zero;
                 _complexPanelRef = null;
                 _corpseTab = null;
+                _corpseTabHidePending = false;
+                _corpseTabHideDelay = 0;
                 _corpsePrewarmPending = false;
                 _complexPanelShown = false;
                 _complexKeptForTabSwitch = false;
@@ -2067,15 +2149,17 @@ internal static class ContainersPoolRuntime
                 }
             }
             catch (Exception ex) { NoteError("corpse-close-complex", ex); }
-            try { tab!.Hide(); }
-            catch (Exception ex) { NoteError("corpse-close-tabhide", ex); }
+            // The clone tab's Hide (~2-2.4 ms: closes its slot views) is deferred to an idle frame; the
+            // next corpse open flushes it synchronously if it has not run yet.
+            _corpseTabHidePending = true;
+            _corpseTabHideDelay = PendingCloseDelayFrames;
             try { panel._containersPanel?.Close(); }
             catch (Exception ex) { NoteError("corpse-close-containers", ex); }
             try { panel.UI.Dispose(); }
             catch (Exception ex) { NoteError("corpse-close-ui", ex); }
             _complexPanelShown = false;
             _complexKeptForTabSwitch = false;
-            LogOnce("corpse-tab-keep-close", "corpse: ComplexStashPanel.Close replaced (EquipmentTab clone kept alive)");
+            LogOnce("corpse-tab-keep-close", "corpse: ComplexStashPanel.Close replaced (EquipmentTab clone kept alive, tab hide deferred)");
             return true; // handled: skip vanilla Close (which would DestroyImmediate the clone and null the field)
         }
         catch (Exception ex)
@@ -2331,7 +2415,7 @@ internal static class ContainersPoolRuntime
                 foreach (var key in keys)
                 {
                     var view = dict[key];
-                    if (IsAlive(view)) MarkFree(view, panelKey, key);
+                    if (IsAlive(view)) MarkFree(view, panelKey, key, true);
                 }
                 dict.Clear();
             }
@@ -2339,7 +2423,7 @@ internal static class ContainersPoolRuntime
             var dogtag = panel._dogtagSlotView;
             if (dogtag != null)
             {
-                if (IsAlive(dogtag)) MarkFree(dogtag, panelKey, EquipmentSlot.Dogtag);
+                if (IsAlive(dogtag)) MarkFree(dogtag, panelKey, EquipmentSlot.Dogtag, true);
                 panel._dogtagSlotView = null;
             }
         }
@@ -2387,8 +2471,13 @@ internal static class ContainersPoolRuntime
             best.Free = false;
             best.LastPanel = panelKey;
 
-            // Show expects a freshly closed view; make sure it is closed before re-showing.
-            CloseQuietly(cached);
+            // Show expects a freshly closed view. Detached views are normally closed on an idle frame
+            // before they are reused (TickPendingClose); if reuse happens first, close it here instead.
+            if (best.NeedsClose || cached._isOpen)
+            {
+                best.NeedsClose = false;
+                CloseQuietly(cached);
+            }
 
             if (slotName == EquipmentSlot.Pockets && best.HasPocketsBaseSpacing)
             {
@@ -2423,6 +2512,7 @@ internal static class ContainersPoolRuntime
             entry.Slot = (int)slotName;
             entry.LastPanel = panel.Pointer;
             entry.Free = false;
+            entry.NeedsClose = false;
             if (slotName == EquipmentSlot.Pockets && !entry.HasPocketsBaseSpacing)
             {
                 var layout = view.gameObject.GetComponent<HorizontalLayoutGroup>();
@@ -2492,7 +2582,7 @@ internal static class ContainersPoolRuntime
         }
     }
 
-    private static bool MarkFree(SlotView view, IntPtr panelKey, EquipmentSlot slot)
+    private static bool MarkFree(SlotView view, IntPtr panelKey, EquipmentSlot slot, bool needsClose)
     {
         IntPtr key = view.Pointer;
         if (key == IntPtr.Zero) return false;
@@ -2504,6 +2594,12 @@ internal static class ContainersPoolRuntime
         entry.Slot = (int)slot;
         entry.LastPanel = panelKey;
         entry.Free = true;
+        entry.NeedsClose = needsClose;
+        if (needsClose)
+        {
+            PendingClose.Enqueue(key);
+            _pendingCloseDelayFrames = PendingCloseDelayFrames;
+        }
         return true;
     }
 
@@ -2605,7 +2701,7 @@ internal static class ContainersPoolRuntime
                     view.transform.SetParent(panel._slotViewsContainer, false);
                 }
                 catch { }
-                MarkFree(view, panel.Pointer, next);
+                MarkFree(view, panel.Pointer, next, false);
                 _prewarmCreated++;
                 return; // one Instantiate per frame
             }

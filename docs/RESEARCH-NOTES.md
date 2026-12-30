@@ -17,9 +17,10 @@ not repeated. Numbers are from single runs (indicative, not statistically rigoro
   profiler + diagnostics at startup; release builds contain no profiling code, no diagnostics and
   no `Profiling` config section. Logging helpers are `[Conditional("TSB_PROFILING")]` so release
   builds compile out all logging calls and argument evaluation.
-- Release metadata: version `1.8.0` (dev `1.8.0-dev`), plugin GUID
+- Release metadata: version `1.9.0` (dev `1.9.0-dev`), plugin GUID
   `com.crowsandmoonlight.tushonkastutterbegone`, repository/source/license links embedded as
-  `AssemblyMetadata` attributes. Config keys: `General\Enabled`, `General\Prewarm`.
+  `AssemblyMetadata` attributes. Config keys: `General\Enabled`, `General\Prewarm`,
+  `General\DeferredBudgetMs` (clamped 0.2-5.0, default 1.0).
 - Other properties: `-p:SPTRoot=<path>` (default `C:\SPT`).
 
 ## Where the time goes (v1.7.0 release measurements, baseline ≈ 6.8–7.6 ms)
@@ -247,11 +248,10 @@ Additional optimisations after the tab/loot bug fixes:
   dropped to **8.2-9.5 ms** typical (from 10.1-11.0). Persistent `_quickKept` without frame expiry is
   required: an earlier 300-frame expiry caused fresh opens after walking >5 s to rebuild the bar
   (`Quick Use Panel SetActive false/true`, 0.4+0.7 ms, Show 0.8 ms).
-- **HUD QuickAccessPanel keep-alive**: `BattleUIScreen.UpdatePanelsVisibility(false)` calls
-  `QuickAccessPanel.Hide()` + `AnimatedHide(0)` while the HUD root is on-canvas; the HUD panel root is
-  parked off-canvas (+100000 px) instead of Hide, `AnimatedHide` skipped, then on `Show(4)` restored and
-  Show skipped. A per-frame guard re-applies the off-canvas move if layout resets it. (Saves ~0.6-0.8 ms
-  on open + ~0.9-1.8 ms on close + canvas.)
+- **HUD QuickAccessPanel keep-alive**: (REMOVED in 1.9.0 - regression) `BattleUIScreen.UpdatePanelsVisibility(false)`
+  called `QuickAccessPanel.Hide()` + `AnimatedHide(0)`; the panel root was parked off-canvas and `Show(4)` skipped.
+  Skipping the HUD `Show` left the HUD quick-use bar invisible after closing the inventory; see v1.9.0 notes below.
+  HUD `QuickAccessPanel` now always runs vanilla `Hide`/`AnimatedHide`/`Show`.
 - **Health panels keep-alive**: `HealthParametersPanel` and `InventoryScreenHealthPanel` hidden off-canvas
   instead of `UIElement.Close`, restored + Show skipped on return (saves 0.3-0.5 ms on every open/switch
   and 0.9-1.6 ms on switching to Health).
@@ -287,6 +287,193 @@ Additional optimisations after the tab/loot bug fixes:
   from release.
 - Profiling-off test produced no event file: newest `events-*.jsonl` (20:12:38) predates the config
   change (`Profiling\Enabled=false` written 20:13:10) and the test run (log written 20:19:09).
+
+## v1.9.0-dev findings (deferral, layout prewarm, held corpses, first open/close)
+
+### Always-on deferral of item views and slot icons
+- Deferral is active for all in-raid loot opens: corpse `ComplexStashPanel` rebuild, `SimpleStashPanel`
+  container loot, player `ContainersPanel.Show`, `EquipmentTab.Show`, and the first-open prebuild.
+- `GridView.Show` prefix opens a one-Show deferral window; `GridView.CreateItemView` prefix queues calls
+  beyond the per-open in-frame budget (`DeferredImmediateViewsPerOpen = 4`; 0 for the first player
+  `ContainersPanel` build). `PrepareItems` discards the returned `ItemView`, so deferred creation calls the
+  same `GridView.CreateItemView` path later on quiet frames. Queue LIFO (`DeferredItemViews`, max 160).
+- `SlotView.CreateItemView` defers icons for plain `SlotView` and `SearchableSlotView` only (unknown derived
+  slot views stay in-frame); `SearchableSlotView` re-runs `SearchOperationsChangedHandler()` after deferred
+  creation so search overlay/progress is applied. FIFO (`DeferredSlotIcons`, max 64).
+- Deferred drain: `TickDeferredItemViews` runs only on frames with unscaled frame time < 12 ms and stops
+  once elapsed >= `_deferredItemViewBudgetMs`; work is slot icons first, then grid item views, then parked
+  item-view kills. Budget config `General\DeferredBudgetMs` default 1.0 ms, clamped 0.2-5.0; dev tests ran
+  with 0.5 ms. Safety: defer window/scope expire after frame+1; `ClearDeferredItemViews` on reset.
+- Fixed the container deferral bug: `SimpleStashPanel`'s `SearchableItemView` has an active
+  `GridViewMagnifier` (`magnify=true`); removed the `|| magnify` skip so container grids defer too.
+- Results at 0.5 ms budget (dev logs): heavy 48-item corpse open frame evt-83 **+3.8 ms** (4 in-frame + 37
+  deferred; fills over 32 frames ~0.5 s, fill frames 6.5-11.6 ms); 7-item container grids +2.7/+2.0 ms;
+  heavy 22-item crate evt-87 **+4.2 ms** (was +11.3 for 14-item crate); first container of raid ~+7.8 ms
+  (`SimpleStashPanel.Show` 7.39 + default grids template 0.23); fresh corpse smoothing cut deferred frames
+  from ~11-14.8 ms to ~7-11 ms. First deferred slot icon pays cold ~6.1-6.5 ms on a quiet frame (wall
+  ~10-13 ms, off the open frame). At 1.0 ms budget fill-in is ~2x faster.
+
+### Layout + GridView-clone prewarm and pools
+- `ContainedGridsView` pool: `SearchableItemView.Show` cleanup lambda closes child grid/slot views and
+  parks the layout in `GridPool` keyed by layout template (`L:<LayoutName>` for templated, else `T:` key);
+  `ContainedGridsView.CreateGrids` reuses a pooled instance for the same key instead of
+  `Object.Instantiate`. `GridPoolMaxTotal = 128`.
+- Deploy prewarm builds the player's own grid layouts then **every** runtime rig/backpack layout template:
+  `ItemFactory.ItemTemplates` (Comfort singleton) -> `VestTemplate.RigLayoutName` /
+  `BackpackTemplate.GridLayoutName` -> `ResourcesCache.Pop<ContainedGridsView>("UI/Rig Layouts/"+name)` +
+  `Object.Instantiate`, one per frame under the 12 ms budget, stored in `GridPool` as `L:<name>`.
+  77 runtime layouts (78 names in items.json; one unused at runtime): `prewarm: 77 rig/backpack layout(s)
+  queued`, `prewarm: grid layouts complete, 2 player + 77 template ContainedGridsView(s) built (344 ms
+  total, max 9.4 ms)`. Verified no cold `CreateGrids` on corpse/container opens afterwards (only the
+  player's own 5.3 ms x2 during prewarm and the default container template 0.21 ms first time).
+- Pockets layout mismatch fixed: `ContainedGridsView.CreateGrids` 0.23 ms for Pockets (shared default
+  grids template) vs vest layout pool reuse (`grid-pool: reused ContainedGridsView (L:azimut1)`).
+- `GeneratedGridsView` clone pool: its `_Show_b__1_0` (`_Show_b__1_0` is the real interop name; the
+  earlier guess `_ShowBy__1_0` matched nothing) clones `_gridViewTemplate`; prefix pops a pooled `GridView`
+  clone for the same template pointer, postfix records the template when freshly instantiated, and
+  teardown recycles clones (`GridViewPool`, max per template/total). Used by Pockets/default grids.
+
+### Held corpse UI + staged corpse prewarm + parked kills
+- Staged corpse EquipmentTab clone prewarm runs at deploy after slot/layout prewarms, steps 0-4 on
+  `frame+2`: 0 instantiate clone (`_equipmentPanelSource`), 1 owner/ContainerName warm, 2 grid text
+  `LocalizedValue("LOOT")`, 3 name text, 4 `UI.AddDisposable` no-op. The activation warm frame was
+  removed: reactivation still paid full `SetActive` cost (~1.1 ms on first corpse) and warming it
+  landed a 5.0+2.1 ms cost on the first close frame. Steps stop at 4.
+- Held corpse UI: on corpse close the whole loot UI (clone tab, ContainersPanel, pooled slot views and
+  their grid/item views) is kept built off-canvas; only `ComplexStashPanel.UI` is disposed to unregister
+  the loot context. An unchanged reopen of the same corpse skips the entire rebuild. Any other
+  inventory/loot/other-corpse open tears the held UI down first:
+  - other corpse teardown is urgent and also drains one small chunk inline (`DeferredKillBudgetUrgentInlineMs`
+    = 2.0 ms) on the request frame;
+  - normal parking path: `ParkPendingViewClose` deactivates item views, reparents them to the inactive
+    `TSB_ParkedItemViews` root, and `ItemView.Kill` runs later on quiet frames under the `DeferredBudgetMs`
+    budget (uppressed on request/open frames; a quiet pre-open frame is used to kill parked views so EFT's
+    `AssetPoolObject` gets them back before the next open - fixed the 3.18 ms
+    `ItemViewFactory.CreateFromPool("grid_layout")` pool expansion).
+- No `SetActive[grid_layout` pool expansion observed after the pre-open parked drain; first fresh corpse
+  activation ~1.1 ms (`SetActive[Complex Loot Panel]` 0.59 + `SetActive[Gear Panel Template(Clone)]` 0.54)
+  remains unavoidable.
+
+### First inventory open (1.9.0 Step 1B)
+Old first open (v1.8 baseline): evt-00000/00001 worst frame **38.9 ms, delta +31.2** (baseline 7.7):
+- call frame: `InventoryScreen.Show(controller)` 17.8 ms incl. `Show(full)` 14.5; `ItemsPanel.Show` 11.37
+  (`UpdateEquipment` 8.39: `EquipmentTab.Show` 4.96, `HealthParametersPanel.Show` 0.5, `SetActive[Items Panel]`
+  0.8, gear toggles 0.7); `SetActive[InventoryScreen, True]` 4.2-4.4; Canvas 3.9.
+- worst frame (log 3774): `ContainersPanel.Show` 26.16 ms (TacticalVest 15.69 incl. cold first
+  `GridItemView` 5.29, Pockets 7.5 incl. `CreateSlots` 3.0 + `GeneratedGridsView.Show` 3.4, Secured 0.94)
+  + Canvas 3.63 + ScrollRect 3.79 + base.
+- first close: ~19.4 ms, delta +11.6-12.1.
+Fixes and measured effect:
+1. **Off-canvas `InventoryScreen` warm**: originally one warm frame + deactivate; activation cost 5.0 ms +
+   deactivation 2.1 ms during deploy, but first open still paid `SetActive[InventoryScreen]` 4.44 ms
+   (one-frame warm does not help because re-activation always costs). Changed to keep the warmed screen
+   root active off-canvas from deploy until first open; `NoteRaidScreen`/`TryFastShowScreen` restore position
+   on-canvas. First open skips the 4.4 ms SetActive + canvas work. Call frame 33.0 -> 28.4 ms.
+2. **Defer every grid item view on first player ContainersPanel build**: `_deferAllGridViewsOnce` set in
+   `TrySkipPlayerContainersShow` when the player panel is unbuilt; `OnContainersShowEnter` then starts the
+   defer scope with in-frame budget 0. First open frame saves the cold GridItemView/item creation (worst
+   38.9 -> 28.7 ms); slot icons and grid items fill over following quiet frames (one/frame at 0.5 ms).
+3. **Deploy player prebuild**: after slot/layout/corpse/screen prewarms, on a quiet deploy frame activate
+   the `ItemsPanel` root off-canvas and run `ip.UpdateEquipment(equipment, EmptyItemContext(Inventory), true, true)`:
+   - `TryStartPlayerPrebuild` sets `ItemsPanel` fields (inventory controller/inventory/health/skills/insurance/
+     profile/itemUiContext; `_currentTab=Gear`, `_wasClosed=false`), tracks player equipment/panel keys early
+     (so the prebuild's own Show hooks mark EquipmentTab/ContainersPanel alive), activates the ItemsPanel
+     root off-canvas, warms `CameraManager.Blur(false)` and `PlayerInventoryController.SetNextProcessLocked(false)`,
+     then calls UpdateEquipment. The synthetic `EmptyItemContext(EItemViewType.Inventory)` creates the same
+     `DefaultItemContext` shape as EFT's raid controller; verified the game's real context is
+     `EmptyItemContext viewType=3 (Inventory)` matching prebuild.
+   - Prebuild takes ~43-46 ms in one deploy frame (sync 10.3 ms + ContainersPanel 18.5 + canvas) plus one
+     ~8 ms quiet-frame quest warning prebuild; deferred queues (5/8 PMC, 21/7 Scav) drain on deploy frames.
+   - **Pitfall**: prebuilding while the `ItemsPanel` root was still inactive made the first open's
+     `SetActive[Items Panel, True]` enable the whole prebuilt hierarchy at once (SetActive 3.01 ms,
+     Canvas.PerformUpdate 7.45 ms, ScrollRect.LateUpdate 7.62 ms; call frame 28.7 ms). Activating ItemsPanel
+     off-canvas before UpdateEquipment (activation ~1 ms during deploy, OnEnable/canvas/layout warm-up
+     happens during deploy) removed all three first-open costs.
+   - On the real first open the existing keep-alive hooks skip `EquipmentTab.Show`,
+     `HealthParametersPanel.Show` and `ContainersPanel.Show`, applying real refs. `ItemsPanel.Show` dropped
+     10.82 -> 0.75-0.95 ms; `UpdateEquipment` 8.39 -> 0.45-0.6 ms; follow-up frame (ItemsPanel.Show event)
+     delta dropped +21.2 -> ~+5 ms. Failures degrade: missing refs retry then skip; faulted task or open
+     during prebuild (`_playerPrebuildInterrupted`) stops synthetic refs from overwriting real ones; `!IsOpen`
+     paths fall back to normal Show with defer-all.
+4. **`MainQuestUnreadWarning` prebuild + keep-alive**: profiling `Show(full)` breakdown on first open showed
+   `MainQuestUnreadWarning.Show` **7.96 ms** (enumerating quests/notes/read data + handlers + UpdateStateImmediate),
+   dwarfing `InitTabs` 0.28, `ConfigureCustomizationTab` 0.38, `TrySwitchTab` 6.17 (`Tab.Deselect` 2.39 +
+   `TabGroup.SelectTabInternal` 2.64). Fixed by prebuilding `_unreadQuestWarning.Show(questController, All,
+   null, "0")` on a quiet deploy frame after the player prebuild drains, and hooking its `Show`/`Close`:
+   Show skipped while the tracked raid screen is alive (same warning instance kept alive), Close skipped
+   while tracked and not raid-closing. Tasks-tab warning/checkmarks verified working; first-open call frame
+   dropped to ~21.9 ms (delta +15.3), warning Show skipped.
+5. **Prebuilt Quick Use bar state**: prebuild's UpdateEquipment runs `QuickAccessPanel.Show(4)`; the first-open
+   `NoteRaidScreen` reset used to clear `_quickShown`, so the first open's fake-close Hide (0.45 ms) and
+   UpdateEquipment's Show(4) (0.86 ms) ran normally. Preserved `_quickShown` (and health params alive state)
+   across the first-open reset when prebuild panels are ready; verified `quick=True`, Hide skipped + Show(4)
+   skipped, first-open call frame and follow-up ~0.5/0.9 ms lighter.
+6. **Failed/reverted experiment: skip initial Gear Tab.Deselect**: hooking `Tab.Deselect` to return completed
+   `true` on first open let the prebuilt ItemsPanel stay shown, but the skipped work simply moved into
+   `ItemsPanel.Show` (0.79 -> 1.66 ms; `TrySwitchTab` 6.09 -> 6.68 ms; first-open call frame 22.9 / delta 15.7
+   vs 21.9 / 15.3). Reverted; vanilla `Tab.Deselect` runs.
+7. Final first-open numbers (dev, 0.5 ms budget): PMC call frame 22.3-23.3 ms (delta +15.6-15.8), follow-up
+   frame 12.2-14.4 ms (delta +5.0-6.9); Scav same structure (24.1 ms, delta +17.0; deferred 21/7, warning Show
+   0.1 ms unread-free, quick=True, no errors). `ItemsPanel.Show` 0.75-0.8 ms, `UpdateEquipment` 0.45-0.6 ms.
+   Remaining call-frame costs are EFT screen wrapper/HUD hide (~7.5 ms outside Show), `TrySwitchTab` ~5.6-6.1 ms
+   and Show(full)'s own ~4.5-5 ms.
+
+### First inventory close
+Old first close (plain Gear open->close): worst frame 19.1-19.4 ms, delta +11.6-12.1 (`ScriptRunBehaviourUpdate`
+11.8-12.2; only HUD `QuickAccessPanel.Show(4)` 0.9-1.4 + Canvas 1.6-1.8 logged). Our `TryKeepScreenOnClose`
+side effects run in the Close prefix before the profiler's EnterCall, so they were not in the logged close call.
+- Step timings added (profiling-only `#if TSB_PROFILING` KcBegin/KcMark/KcEnd): first close total 4.75 ms:
+  `GetScreenCanvasGroup` first `GetComponent<CanvasGroup>()` **2.02 ms**, `CameraManager.Blur(false)` cold
+  ~1.7 ms, `SetNextProcessLocked` 0.60 ms (method is a 1-instruction field write `_nextProcessLocked = status`;
+  cold interop call), `Coroutines` 0.36 ms, move ~0.
+- Fixes: cache screen CanvasGroup during deploy screen warm; warm `CameraManager.Blur(false)` and
+  `PlayerInventoryController.SetNextProcessLocked(false)` during prebuild. First close `TryKeepScreenOnClose`
+  total 4.75 -> **0.68 ms**; first close worst 19.3 -> **15.8 ms, delta +8.2** (second close 10.2 ms, delta +2.5).
+  Remaining ~5 ms first-close extra in ScriptRunBehaviourUpdate is first-time cold screen-manager / HUD restore
+  work outside our hooks (SetActive total 1.09 ms, HUD QuickAccessPanel.Show vanilla 1.25 ms, Canvas 1.77 ms,
+  FinishFrameRendering 3.3 ms, WaitForLastPresentation 1.7 ms).
+- **Regression: HUD QuickAccessPanel interception removed**: 1.9.0-dev briefly tracked the HUD root at deploy
+  so HUD QuickAccess Hide was moved off-canvas from the first open and Show(4) skipped on close. User reported
+  the HUD quick-use bar visible only while inventory was open after the first close. Cause: `QuickAccessPanel.Show`
+  calls `ShowGameObject`, `ValidateCollections`, re-shows bound slot/item views and selectors, stops animation
+  and resets canvas alpha; skipping it leaves the bar invisible. Fix: removed all HUD QuickAccess Preserve
+  hide/canvas/Show/AnimatedHide interception and the early HUD scene tracking; HUD QuickAccess always runs
+  vanilla. Cost: HUD QuickAccess Hide returns to first open (~1.0 ms) and Show(4) to first close (~1.25 ms).
+  The inventory-screen ItemsPanel Quick Use bar keep remains (and works because its panel is kept shown, not
+  skipped without re-show).
+
+### Release hygiene (Step 2)
+- Removed dead HUD QuickAccess keep code/fields (`_hudQuick*`, TickHudQuickKeep, IsHudQuickPanel) and
+  `HudKeepAliveRuntime.IsHudChild/IsHudOffCanvas`; removed unused `_screenWarmOffFrame` and `_prebuiltQuestWarning`
+  field; added own safety frame for `_inItemsPanelShow`.
+- Wrapped all profiling-only timing variables/fields/Stopwatch computations in `#if TSB_PROFILING`:
+  layout prewarm timings/totals, InventoryScreen warm activation, quest warning prebuild, player prebuild
+  timing fields and messages, corpse step timings, keep-close Kc helpers. Marked `NoteFirstOpenContext`
+  `[Conditional("TSB_PROFILING")]` so its call is removed from release. Release now computes Stopwatch only
+  in functional deferral/urgent-close/park budget loops (`DrainPendingCloseUrgent`, `StagePendingViewClose`,
+  `TickDeferredItemViews`, `ParkPendingViewClose`).
+- Cleaned profiling-only `Diag` entries that had `target_not_found` (`InventoryController.StopProcesses`,
+  `CameraManager.Blur`, `RaidBattleUIScreenController.ShowScreenAsPrevious`) and their postfixes; `Diag`
+  remains development-only (`Diag.cs`/`ProfilerRuntime.cs`/`Models.cs`/`EventLogWriter.cs` excluded from release
+  compilation). Removed the per-frame `GameObject.SetActive total` repeat-log bug (logs once per frame when
+  accumulated total >= 1 ms during profiling only).
+- Updated config descriptions: `Prewarm` covers pooled views, layout/screen/panel/quest-warning prebuilds and
+  close warm-ups; `DeferredBudgetMs` covers raid inventory/loot/corpse opens (range 0.2-5.0, default 1.0).
+- Release DLL static audit (clean `dotnet build -c Release`, 0 warnings, 0 errors):
+  - size **84,992 bytes**, SHA256 **4087A5F343C6D2CE990A675BFD9D940936A8D899363AACDE74A87084593BBCDE**.
+  - types only `ContainersPoolRuntime` (+ nested `PooledEntry` and compiler closures), `HudKeepAliveRuntime`,
+    `Patches`, `Plugin`, `ModRuntime`; zero references to `ProfilerRuntime`, `EventLogWriter`, `Diag`,
+    `Models`, event-file paths, `frame_stutter`, `timing:`, `prebuild:`, `keep-alive`, `SetActive total`,
+    `keep-close`, `1.9.0-dev`; no calls to `LogNote`/`LogOnce`/`LogInfo`/`NoteError` helpers (empty conditional
+    method bodies only); single `log.LogInfo` at load prints `Tushonka-Stutter-Begone 1.9.0 loaded.`; no hook status
+    logs in release; config binds exactly 3 keys (`General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs`),
+    no `Profiling` section; metadata version `1.9.0` (1.9.0.0), product/company/description, RepositoryUrl/
+    SourceCode `https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone`, License `MIT`.
+  - Only raw string remnants matching keywords are metadata field names (`_playerPrebuildState`, etc.),
+    `System.Diagnostics` and the `TSB_PROFILING` symbol inside `[Conditional]` attribute metadata (no runtime effect).
+  - Profiling build for reference: 153,088 bytes, SHA256 `AA80A8C032E2465ECB95DAA7423BD932D310066ACC2D33B5E65C013F53FA5302`.
+- Step 3 compatibility mods (DynamicMaps, HealthyInventory, LiveGearPreview) and a final release re-build/audit
+  follow after this step.
 
 ## Useful tools (outside repo, in temp)
 

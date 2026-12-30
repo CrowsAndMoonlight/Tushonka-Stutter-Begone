@@ -2,11 +2,11 @@
 
 Client-side performance fixes for inventory, loot-container and corpse UI stutter in **SPT 5.0.1** (Unity 6 / IL2CPP).
 
-The plugin removes repeated UI rebuilds from EFT's raid inventory flows (slot views, inventory panels, loot panels, quick-use bar, health panels, grid layouts) by pooling, reusing and keeping built UI alive across opens, closes and tab switches. It does **not** change items, inventory logic, game balance, networking or profile data; every hook is scoped to the in-raid inventory UI.
+The plugin removes repeated UI rebuilds from EFT's raid inventory flows (slot views, inventory panels, loot panels, quick-use bar, health panels, grid layouts) by pooling, reusing and keeping built UI alive across opens, closes and tab switches, and by deferring heavy item-view creation to quiet frames. It does **not** change items, inventory logic, game balance, networking or profile data; every hook is scoped to the in-raid inventory UI.
 
 | | |
 |---|---|
-| Version | 1.8.0 |
+| Version | 1.9.0 |
 | Plugin GUID | `com.crowsandmoonlight.tushonkastutterbegone` |
 | License | MIT |
 | Source code | https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone |
@@ -31,7 +31,8 @@ Open `BepInEx\config\com.crowsandmoonlight.tushonkastutterbegone.cfg` (or BepInE
 | Section | Key | Default | Description |
 |---|---|---|---|
 | `General` | `Enabled` | `true` | Master switch. `false` disables the mod's fixes (useful for troubleshooting or A/B comparison). |
-| `General` | `Prewarm` | `true` | Prebuilds pooled inventory views (slot views and grid layouts) one per idle frame after a raid starts, so the first inventory / container / corpse open has less work. Disable to skip prewarm work. |
+| `General` | `Prewarm` | `true` | Runs deploy/idle-frame prewarm work after a raid starts: pooled slot views, all rig/backpack grid layouts, the raid `InventoryScreen` / player Gear panels and quest warning (off-canvas prebuild during deploy), and first-close warm-ups. Disable to skip prewarm work (fixes still run, first open/close do more work). |
+| `General` | `DeferredBudgetMs` | `1.0` | Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame for raid inventory, loot-container and corpse opens. Clamped to `0.2-5.0`. Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. |
 | `Profiling` | `Enabled` | `true` | **Profiling build only** (not present in release builds). Enables the JSONL event profiler and diagnostic timers. Set `false` to run the profiling build with the same code paths as release and no profiling overhead. |
 
 ## What is optimised
@@ -43,8 +44,9 @@ All fixes are active in the release build and scoped to the player's in-raid `In
    - Non-player `ContainersPanel.Close` returns its views to the pool.
    - On reused Pockets slot views, EFT's `SearchableItemView` re-appends the grids child after `Dogtag Slot`; the grids child is moved back before it so the pocket cells are not pushed 145 px right.
 
-2. **Player `ContainersPanel` keep-alive**
+2. **Player `ContainersPanel` keep-alive + first-build deferral**
    - First raid `ContainersPanel.Show` with the player's `InventoryEquipment` becomes tracked; later opens skip the rebuild and only refresh refs (panel re-activated if needed). `ContainersPanel.Close` is skipped for the player panel so it stays built.
+   - On the first player-panel build, every grid item view is deferred to quiet frames (`_deferAllGridViewsOnce`), moving the cold first `GridItemView` and item creation out of the open frame.
 
 3. **Player `EquipmentTab` keep-alive**
    - The player's gear tab is kept alive across inventory closes and tab switches (`Show`/`Hide`/`Close` replaced by ref refresh and off-canvas moves) instead of being destroyed and rebuilt.
@@ -53,12 +55,13 @@ All fixes are active in the release build and scoped to the player's in-raid `In
    - The raid `ItemsPanel` root is no longer deactivated on close: its `UI.Dispose()` runs as vanilla, while a scoped `GameObject.get_activeSelf` override presents it as inactive only for the synchronous guard at the start of `ItemsPanel.Show`, so the full vanilla Show body runs without `SetActive(false/true)` and the associated OnDisable/OnEnable canvas re-dirty.
    - When another top-level tab (Overall, Skills, Tasks, Achievements, etc.) is shown, the kept `ItemsPanel` is moved off-canvas instead of drawing over/under that screen; its position is restored before the next `ItemsPanel.Show`.
 
-5. **Loot panel kept across Gear ↔ Health tab switch**
-   - Health is a view of the same `ItemsPanel`; switching Gear ↔ Health normally closes and re-shows the whole panel, rebuilding the open corpse/container loot panel. During that switch the loot panel's `Close`/`UnConfigure` and its re-`Show` are skipped so the corpse/container loot panel stays displayed and untouched. (Also fixes the duplicate-rig duplication that would otherwise come from unclosed reused container views.)
+5. **Loot panel kept across Gear <-> Health tab switch**
+   - Health is a view of the same `ItemsPanel`; switching Gear <-> Health normally closes and re-shows the whole panel, rebuilding the open corpse/container loot panel. During that switch the loot panel's `Close`/`UnConfigure` and its re-`Show` are skipped so the corpse/container loot panel stays displayed and untouched. (Also fixes the duplicate-rig duplication that would otherwise come from unclosed reused container views.)
 
-6. **Corpse `ComplexStashPanel` keep-alive**
-   - The corpse loot panel normally instantiates a full copy of the Gear Panel Template on every corpse (`Object.Instantiate`, ~10–12 ms) and destroys it on close. Its EquipmentTab clone is now kept, prewarmed on an idle frame before the first corpse, and reused with the vanilla setup skipped where safe.
+6. **Corpse `ComplexStashPanel` keep-alive, staged prewarm and held corpse UI**
+   - The corpse loot panel normally instantiates a full copy of the Gear Panel Template on every corpse (`Object.Instantiate`, ~10-12 ms) and destroys it on close. Its EquipmentTab clone is prewarmed in small steps during deploy (after the slot/layout prewarms), kept across corpses, and reused with the vanilla setup skipped where safe.
    - The corpse ContainersPanel and Complex Loot Panel stay active (Complex Loot Panel moved off-canvas between corpses) so later corpse opens avoid the big `SetActive` calls.
+   - On close the whole corpse loot UI is held built off-canvas (only `ComplexStashPanel.UI` is disposed to unregister the loot context); reopening the same corpse reuses it instantly. Any other inventory/loot/corpse open tears the held UI down first; item views detached during that urgent teardown are parked and `ItemView.Kill`ed on quiet frames.
 
 7. **Raid `InventoryScreen` keep-alive (plain Gear open/close)**
    - Plain Gear closes skip `InventoryScreen.Close`/`ItemsPanel.Close` and hide the screen root off-canvas, replicating the needed side effects (camera blur, process stop, next-process lock, fade coroutine stop, alpha fix only if mid-fade).
@@ -66,54 +69,70 @@ All fixes are active in the release build and scoped to the player's in-raid `In
 
 8. **Raid HUD keep-alive (`EftBattleUIScreen`)**
    - The HUD root is hidden/restored by off-canvas move instead of `UIScreen.HideGameObject`/`ShowGameObject` (`SetActive` + fade), only while a raid world is alive and the tracked HUD instance is used.
+   - The HUD's `QuickAccessPanel` is **not** intercepted: vanilla `Hide` / `AnimatedHide` / `Show` always run, because its `Show` performs `ShowGameObject` + bound-view/selector setup needed for the bar to stay visible after closing the inventory.
 
-9. **Quick-use bar keep-alive**
-   - The ItemsPanel Quick Use bar is kept shown and subscribed across inventory/tab close-show cycles (`Hide` skipped during the fake ItemsPanel close, `UIInputNode.Close` and `Show(4)` rebuild skipped, selection still refreshed).
-   - The HUD's separate QuickAccessPanel is parked off-canvas (instead of Hide + AnimatedHide) while the inventory is open and restored with its `Show(4)` skipped when the inventory closes.
+9. **ItemsPanel Quick Use bar keep-alive**
+   - The ItemsPanel Quick Use bar (inside the inventory screen) is kept shown and subscribed across inventory/tab close-show cycles (`Hide` skipped during the fake ItemsPanel close, `UIInputNode.Close` and `Show(4)` rebuild skipped, selection still refreshed).
+   - The Keep-alive is also armed for the prebuilt first open so the first open's `Hide` / `Show(4)` are skipped too.
 
 10. **Health panels keep-alive**
     - `HealthParametersPanel` and `InventoryScreenHealthPanel` are hidden off-canvas instead of closed and restored with `Show` skipped when returning to the Health view, keeping their subscriptions alive.
 
-11. **`ContainedGridsView` pooling + idle grid-layout prewarm**
-    - `SearchableItemView.Show` normally destroys its old grid layout (`UIElement.Close` + `Object.Destroy`) and `ContainedGridsView.CreateGrids` calls `Object.Instantiate` on the layout prefab. The cleanup is intercepted: child grid/slot views are closed and the layout is parked in a pool keyed by layout template; `CreateGrids` reuses a pooled layout for the same layout name.
-    - Idle prewarm after raid start builds pooled slot views (up to 25) and one `ContainedGridsView` per layout template found in the player's own equipment/containers, one per frame within a frame-time budget, so the first inventory open hits the pool.
+11. **`ContainedGridsView` + GridView-clone pooling and full layout prewarm**
+    - `SearchableItemView.Show` normally destroys its old grid layout (`UIElement.Close` + `Object.Destroy`) and `ContainedGridsView.CreateGrids` calls `Object.Instantiate` on the layout prefab. The cleanup is intercepted: child grid/slot views are closed and the layout is parked in a pool keyed by layout template; `CreateGrids` reuses a pooled layout for the same layout name. Non-templated `GeneratedGridsView` grids (`<Show>b__1_0` clone) reuse pooled `GridView` clones per template.
+    - Deploy prewarm builds pooled slot views, the player's own grid layouts, and **every** runtime rig/backpack layout template (77 at runtime, from `ItemFactory.ItemTemplates` via `VestTemplate.RigLayoutName` / `BackpackTemplate.GridLayoutName`) one per quiet frame within a 12 ms budget, so corpse/container opens rarely pay a cold `CreateGrids` (~2-10 ms).
+
+12. **Always-on deferred item-view creation (smooth loot/corpse/player opens)**
+    - During corpse rebuilds, `SimpleStashPanel` container loot, the player `ContainersPanel` / `EquipmentTab` open and the first-open prebuild, `GridView.CreateItemView` calls beyond a small per-open in-frame budget (4 views by default; 0 for the first player ContainersPanel build) are queued and created on following quiet frames instead of inside the open frame. `SlotView.CreateItemView` icons (plain `SlotView` + `SearchableSlotView`, re-applying search overlay state after deferred creation) are always deferred.
+    - Deferred work only runs on frames with < 12 ms frame time and is capped to `General\DeferredBudgetMs` per frame (default 1.0 ms; 0.2-5.0). Parked item-view kills (from urgent held-corpse teardown) drain in the same budget, suppressed on request/open frames; a quiet pre-open frame is used to return parked item views to EFT's pool before the next open.
+
+13. **First inventory open prewarm / prebuild during deploy**
+    - The raid `InventoryScreen` is activated off-canvas during deploy and kept active off-canvas until the first open, so the first open does not pay `SetActive[InventoryScreen, True]` (~4.4 ms) or canvas warm-up.
+    - After slot/layout/corpse prewarms finish, on a quiet deploy frame the mod activates the `ItemsPanel` root off-canvas and runs the raid `ItemsPanel.UpdateEquipment` there: `EquipmentTab.Show`, `HealthParametersPanel.Show` and `ContainersPanel.Show` are built ahead of time. On the real first open the existing keep-alive hooks skip those Shows while writing the real equipment context, controller, skills and insurance onto the slot views.
+    - `MainQuestUnreadWarning.Show` (first call ~8 ms: quest/note/read-data enumeration + handlers) is prebuilt off-canvas on a later quiet deploy frame and kept alive; its `Show`/`Close` are skipped on the tracked raid screen.
+    - The screen `CanvasGroup` is resolved while warming the screen, and `CameraManager.Blur(false)` + `SetNextProcessLocked(false)` are warmed during prebuild to remove cold first-close costs.
+    - Prebuild has fallbacks: it is skipped if the screen/refs aren't ready or an open arrives first; if `UpdateEquipment` faults or is interrupted by an open, the normal first-open path (defer-all + keep-alive deferral) runs and synthetic refs never overwrite the real ones.
 
 ### Safety
 
 - Only concrete, non-generic IL2CPP methods are hooked; no generic methods and no async `MoveNext` methods are patched.
-- Every hook is optional at runtime: if a target method is missing or a hook fails to apply, that optimisation stays off and the vanilla path runs (e.g. the `ItemsPanel` keep-active path requires the `get_activeSelf` hook; the grid pool requires both `ContainedGridsView.CreateGrids` and cleanup hooks).
+- Every hook is optional at runtime: if a target method is missing or a hook fails to apply, that optimisation stays off and the vanilla path runs (e.g. the `ItemsPanel` keep-active path requires the `get_activeSelf` hook; the grid pool requires both `ContainedGridsView.CreateGrids` and cleanup hooks; deferral requires the GridView/SlotView hooks).
 - Off-canvas moves only change `RectTransform.localPosition` of UI roots; `CanvasGroup` values are written only when a value is actually wrong (e.g. a mid-flight fade could leave alpha < 1), never on active hierarchies otherwise.
+- Deploy prebuild runs only on the inactive-but-off-canvas raid `InventoryScreen` after raid world start; it is reset on world start/lobby/raid transitions, never runs on lobby/trader/hideout inventory screens, and any failure falls back to the normal first-open path.
+- The prebuild equipment context is an `EmptyItemContext(EItemViewType.Inventory)` child for the player's equipment; the game's real raid controller context is also `EmptyItemContext` with viewType 3 (`Inventory`), verified in profiling logs.
 - No files are written and no logging except the single `loaded` line in BepInEx's log (release build). No item, profile, quest, health or network state is modified.
 
 ## Measured results
 
-Indicative worst-frame numbers from development builds on SPT 5.0.1 (single runs; hardware/scene/system load vary; baseline frame time ~6.5–7.5 ms in the test raid).
+Indicative worst-frame numbers from development builds on SPT 5.0.1 (single runs; hardware/scene/system load vary; baseline frame time ~6.5-8 ms in the test raids). Deltas are worst frame minus that event's baseline; `DeferredBudgetMs` was 0.5 in most 1.9.0 dev tests.
 
-| Scenario | Before fixes (v1.7.0 measurements / earlier dev) | v1.8.0 |
-|---|---|---|
-| Plain Gear open / close | ~9.6–11.2 / 9.6–12.5 ms | ~8.5–10 / ~9–11 ms |
-| Gear ↔ Health tab switch | 14.8–18.7 ms | **8.2–9.5 ms** typical |
-| Gear ↔ Health with corpse open | 18.9–26.5 ms (before keep-loot) | **10.4–10.8 ms** |
-| Gear ↔ Health with container open | — | **10.1–10.6 ms** |
-| Loot container open | 19.3–24.9 ms | **10.6–13.7 ms** (first ~11–14 ms) |
-| Loot container close | 12.8–14.0 ms | **10.5–12.5 ms** |
-| Corpse open | 31–45 ms | **~18–21 ms** light corpses, **~27–31 ms** heavy rigs/backpacks (content rebuild) |
-| Corpse close | 14.2–18.7 ms | **~12–14 ms** |
-| First inventory open per raid | ~45–54 ms | **~34 ms** |
+| Scenario | v1.7.0 / earlier dev | v1.8.0 | v1.9.0 dev |
+|---|---|---|---|
+| Plain Gear open / close | ~9.6-11.2 / 9.6-12.5 ms | ~8.5-10 / ~9-11 ms | follow-up ~8-11 ms; **first open ~22-24 ms (delta ~+15-17 ms)**, **first close ~15-16 ms (delta ~+8 ms)**; later closes ~8-10 ms (delta ~+1-3) |
+| Gear <-> Health tab switch | 14.8-18.7 ms | 8.2-9.5 ms typical | unchanged (~8-11 ms typical) |
+| Gear <-> Health with corpse open | 18.9-26.5 ms | 10.4-10.8 ms | unchanged (~10-11 ms) |
+| Gear <-> Health with container open | - | 10.1-10.6 ms | unchanged (~10-11 ms) |
+| Loot container open | 19.3-24.9 ms | 10.6-13.7 ms (first ~11-14) | open-frame delta ~+2-4 ms typical; heavy 22-item crate +4.2 ms (4 in-frame + 18 deferred); first container of raid ~+7.8 ms (`SimpleStashPanel.Show` first-time setup); deferred fill on quiet frames |
+| Loot container close | 12.8-14.0 ms | 10.5-12.5 ms | unchanged/smooth (first-close keep-alive warmups apply) |
+| Corpse open | 31-45 ms | ~18-21 light, ~27-31 heavy | open-frame delta ~+1.5-5.5 ms typical (e.g. heavy 48-item corpse +3.8 ms: 4 in-frame + 37 deferred); deferred fill over ~0.3-0.5 s at 0.5 ms/frame on quiet frames |
+| Corpse close | 14.2-18.7 ms | ~12-14 ms | smooth; held-corpse same-corpse reopen reuses UI instantly |
+| First inventory open per raid | ~45-54 ms | ~34 ms | **~22-24 ms (delta ~+15-17 ms)**; follow-up frame ~12-14 ms (delta ~+5-7) |
+| First inventory close after first open | ~17-19 ms | ~15-19 ms | **~15-16 ms (delta ~+8 ms)**; later closes delta ~+1-3 ms |
 
-Remaining costs are mostly EFT-internal: rebuilding a heavy corpse's rig/pockets/backpack grids (`SearchableItemView.Show` / `GridView.Show` / slot `CreateItemView`), canvas rebuilds for newly visible content, and `Diz.Jobs` main-thread continuations (~4.5–6.5 ms) that run only when a corpse contains item icons never seen before in the session (cached afterwards). Occasional single-frame spikes from GC, raid loading or system load are outside the mod's scope.
+Remaining costs are mostly EFT-internal: rebuilding a corpse/loot grid's wrappers (`SearchableItemView.Show` / `GridView.Show` / slot `Show`), canvas rebuilds for visible content, the first-time screen-level `InventoryScreen.Show(full)` setup on first open (`TrySwitchTab` / `Tab.Deselect` / `SelectTabInternal` + HUD restore), first-close screen-manager/HUD-restore cold work, and `Diz.Jobs` main-thread continuations (~4.5-6.5 ms) that run only when a corpse contains item icons never seen before in the session (cached afterwards). Occasional single-frame spikes from GC, raid loading or system load are outside the mod's scope. Deploy has a one-time ~40-45 ms frame for the off-canvas player-panel prebuild plus an ~8 ms quiet-frame quest-warning prebuild.
 
 ## Verification status
 
-- Tested on SPT 5.0.1 in raid: full raid from start to finish and back to the main menu, no mod errors; all fix hooks applied. The profiling build applies all fix hooks plus diagnostic hooks (67/67 in the final test run); the release build compiles out the diagnostic hooks and profiler.
-- Profiling toggle verified in-game: with `Profiling\Enabled = false` the profiling build starts with `loaded (profiling disabled via config)`, writes no `events-*.jsonl`, logs no hook/timing lines, and behaves identically in raid.
-- Release build (1.8.0, 58,368 bytes) verified statically: 0 warnings, no `ProfilerRuntime`/`EventLogWriter`/`Diag` types, no profiler/event/diagnostic member references, no event/log/timing strings; embedded metadata carries version `1.8.0`, repository URL, source code URL and MIT license.
+- Tested on SPT 5.0.1 in raid (player + scav): first inventory open/close, later opens/closes, corpse opens/closes, container loot opens, Gear/Health tab switches, held corpse reopen/teardown, Quick Use bars, tasks-tab unread warning and item drag/click interactions; all fix hooks applied, no mod errors.
+- 1.9.0 dev profiling sessions verified: prebuild `equipment=True containers=True quick=True`, real first open context `EmptyItemContext viewType=3` matches prebuild `Inventory=3`, `MainQuestUnreadWarning.Show` skipped on open, first player `ContainersPanel`/`EquipmentTab` Shows skipped, deferred item/icon queues drained on quiet frames, no `SetActive[ItemsPanel]`/Canvas/ScrollRect spike on the first-open frame, first-close steps (CanvasGroup/Blur/SetNextProcessLocked/Coroutines) reduced to ~0.7 ms total, HUD Quick Use bar stays visible after close.
+- Release build (1.9.0) verified statically: 0 warnings, excludes `ProfilerRuntime`/`EventLogWriter`/`Models`/`Diag` types and all profiler/diagnostic member references; `LogNote`/`LogOnce`/`LogInfo` (`ContainersPoolRuntime` helpers)/`NoteError` are `[Conditional("TSB_PROFILING")]` with zero call sites left in release; no `events-`/`timing:`/`prebuild:`/`keep-alive`/`frame_stutter` log or event strings; only functional Stopwatch timing remains (deferral/urgent-close budgets); embedded metadata carries version `1.9.0`, repository URL, source code URL and MIT license; config keys are `General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs` (no `Profiling` section). Exact size/SHA recorded in `docs/RESEARCH-NOTES.md`.
+- The release DLL is the final shippable artifact after Step 2; compatibility mods (DynamicMaps, HealthyInventory, LiveGearPreview) are validated next in Step 3 and the release build/verification is re-run after those additions.
 - Lobby stash/trader/hideout screens are intentionally not optimised; only the lobby `InventoryScreen.Show` path runs unmodified there.
 - Not tested against other SPT/EFT versions. Hook targets are specific to SPT 5.0.1; on other versions missing hooks disable the corresponding fix.
 
 ## Profiling / development build
 
-Release builds contain **only the fixes**: the profiler, diagnostic timers, event log writer, debug logging and their references are excluded at compile time; all logging helpers are removed by the compiler (`[Conditional("TSB_PROFILING")]`). The release DLL writes no files and emits only one `loaded` line to the BepInEx log.
+Release builds contain **only the fixes**: the profiler, diagnostic timers, event log writer, diagnostic hooks, debug logging and their references are excluded at compile time; all logging helpers are removed by the compiler (`[Conditional("TSB_PROFILING")]`) and profiling-only timing code is wrapped in `#if TSB_PROFILING`. The release DLL writes no files and emits only one `loaded` line to the BepInEx log.
 
 For development, a profiling build is available by compiling with `-p:Profiling=true`:
 
@@ -121,9 +140,9 @@ For development, a profiling build is available by compiling with `-p:Profiling=
 dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build-dev
 ```
 
-- Version is `1.8.0-dev`.
-- Adds `Profiling\Enabled` to the config; when `true` it enables the JSONL event profiler (frame stage timing, hooked inventory events, frame stutter records) written to `C:\SPT\Tushonka-Stutter-Begone\events-<timestamp>.jsonl`, plus diagnostic timers in the log. Set it to `false` to run the profiling build with profiling overhead off.
-- Implementation details, native findings and failed experiments are documented in [`docs/RESEARCH-NOTES.md`](docs/RESEARCH-NOTES.md). `analysis/summarize_events.py` and `analysis/detail_events.py` read the event logs.
+- Version is `1.9.0-dev`.
+- Adds `Profiling\Enabled` to the config; when `true` it enables the JSONL event profiler (frame stage timing, hooked inventory events, frame stutter records) written to `C:\SPT\Tushonka-Stutter-Begone\events-<timestamp>.jsonl`, plus diagnostic timers in the log (including first-open/close breakdowns). Set it to `false` to run the profiling build with profiling overhead off.
+- Implementation details, native findings, failed experiments and close/first-open measurements are documented in [`docs/RESEARCH-NOTES.md`](docs/RESEARCH-NOTES.md). `analysis/summarize_events.py` and `analysis/detail_events.py` read the event logs.
 
 ## Build from source
 
@@ -140,18 +159,18 @@ Deploy only `TushonkaStutterBegone.dll`. The assembly embeds the source reposito
 
 ## Repository layout
 
-- `TushonkaStutterBegone/` – plugin source (`Plugin.cs`, `ContainersPoolRuntime.cs`, `HudKeepAlive.cs`, `Patches.cs`; development-only `Diag.cs`, `ProfilerRuntime.cs`, `Models.cs`, `EventLogWriter.cs`).
-- `docs/RESEARCH-NOTES.md` – technical findings, native/IL2CPP notes, experiments and measurements.
-- `analysis/` – small Python helpers for reading the development event logs.
+- `TushonkaStutterBegone/` - plugin source (`Plugin.cs`, `ContainersPoolRuntime.cs`, `HudKeepAlive.cs`, `Patches.cs`; development-only `Diag.cs`, `ProfilerRuntime.cs`, `Models.cs`, `EventLogWriter.cs`).
+- `docs/RESEARCH-NOTES.md` - technical findings, native/IL2CPP notes, experiments and measurements.
+- `analysis/` - small Python helpers for reading the development event logs.
 - `README.md`, `LICENSE`, `.gitignore`.
 
 ## Contributors
 
-- **CrowsAndMoonlight** – author; project direction, in-game testing, profiling runs and releases.
-- **OpenCode (DeepSeek V4.1 Flash)** – AI coding assistant; fix implementation, profiling/analysis tooling, research notes and documentation.
+- **CrowsAndMoonlight** - author; project direction, in-game testing, profiling runs and releases.
+- **OpenCode (DeepSeek V4.1 Flash)** - AI coding assistant; fix implementation, profiling/analysis tooling, research notes and documentation.
 
 ## License and source
 
-MIT License – see [`LICENSE`](LICENSE).
+MIT License - see [`LICENSE`](LICENSE).
 
 Source code: https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone

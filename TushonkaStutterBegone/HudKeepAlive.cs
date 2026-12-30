@@ -41,23 +41,6 @@ internal static class HudKeepAliveRuntime
         _hudCanvasGroup = null;
     }
 
-    /// <summary>True when the component belongs to the tracked raid HUD root hierarchy.</summary>
-    internal static bool IsHudChild(Component? c)
-    {
-        try
-        {
-            var hud = _hudRef;
-            if (c == null || hud == null || hud.Pointer == IntPtr.Zero || hud.m_CachedPtr == IntPtr.Zero) return false;
-            return c.transform.IsChildOf(hud.transform);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    internal static bool IsHudOffCanvas => _hudMoved;
-
     /// <summary>Called from the GameWorld.OnGameStarted postfix (raid world only).</summary>
     internal static void OnWorldStarted(GameWorld? world)
     {

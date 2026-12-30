@@ -156,8 +156,10 @@ internal static class ContainersPoolRuntime
     private static int _layoutPrewarmCursor;
     private static int _layoutPrewarmCreated;
     private static int _layoutPrewarmRetries;
+#if TSB_PROFILING
     private static double _layoutPrewarmTotalMs;
     private static double _layoutPrewarmMaxMs;
+#endif
 
     // Raid keep-alive state (player's own inventory only).
     private static IntPtr _playerInventoryControllerKey;
@@ -213,11 +215,6 @@ internal static class ContainersPoolRuntime
     private static bool _quickShown;
     private static bool _quickKept;
     private static int _quickKeptFrame;
-    // HUD screen's separate QuickAccessPanel: hidden off-canvas (instead of Hide + AnimatedHide) while the
-    // inventory is open, restored + Show skipped when the inventory closes.
-    private static bool _hudQuickMoved;
-    private static Vector3 _hudQuickHomePos;
-    private static InventoryScreenQuickAccessPanel? _hudQuickRef;
 
     // Player Health panels keep-alive across tab switches (raid ItemsPanel, Health tab).
     private static IntPtr _healthParamsKey;
@@ -256,7 +253,6 @@ internal static class ContainersPoolRuntime
     // One off-canvas warm frame of the raid InventoryScreen root during deployment (warms the cold
     // SetActive[InventoryScreen, True] ~4.2 ms paid on the first inventory open).
     private static int _screenWarmState; // 0 not started, 1 active off-canvas, 2 done
-    private static int _screenWarmOffFrame;
     private static int _screenWarmDoneFrame;
     private static InventoryScreen? _screenPrewarmRef;
     private static Vector3 _screenWarmHome;
@@ -267,8 +263,10 @@ internal static class ContainersPoolRuntime
     // happen during deploy. The existing keep-alive hooks then skip those Shows on the real first open.
     private static int _playerPrebuildState; // 0 not started, 2 in-flight, 3 done, 4 skipped/failed
     private static int _playerPrebuildRetries;
+#if TSB_PROFILING
     private static long _playerPrebuildStartTicks;
     private static double _playerPrebuildFirstFrameMs;
+#endif
     private static Il2CppSystem.Threading.Tasks.Task? _playerPrebuildTask;
     private static EmptyItemContext? _playerPrebuildContext;
     private static InsuranceCompany? _playerPrebuildInsurance;
@@ -281,10 +279,10 @@ internal static class ContainersPoolRuntime
     // off-canvas and keep it alive/skip its Show on the raid screen.
     private static int _prebuildWarningState; // 0 not done, 1 built & kept alive, 2 skipped/failed
     private static int _prebuildWarningRetries;
-    private static MainQuestUnreadWarning? _prebuiltQuestWarning;
     private static IntPtr _prebuiltQuestWarningKey;
     // First-open ItemsPanel.Show scope (Quick Use bar Hide keep-alive) and prebuilt Quick Use bar state.
     private static bool _inItemsPanelShow;
+    private static int _inItemsPanelShowFrame;
     // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
     // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
     private static bool _complexPanelMoved;
@@ -344,9 +342,6 @@ internal static class ContainersPoolRuntime
         _quickShown = false;
         _quickKept = false;
         _quickKeptFrame = 0;
-        _hudQuickMoved = false;
-        _hudQuickHomePos = default;
-        _hudQuickRef = null;
         _healthParamsKey = IntPtr.Zero;
         _healthParamsRef = null;
         _healthParamsAlive = false;
@@ -407,14 +402,15 @@ internal static class ContainersPoolRuntime
         _deferAllGridViewsOnce = false;
         RestoreScreenWarmIfNeeded();
         _screenWarmState = 0;
-        _screenWarmOffFrame = 0;
         _screenWarmDoneFrame = 0;
         _screenPrewarmRef = null;
         _screenWarmMoved = false;
         _playerPrebuildState = 0;
         _playerPrebuildRetries = 0;
+#if TSB_PROFILING
         _playerPrebuildStartTicks = 0;
         _playerPrebuildFirstFrameMs = 0;
+#endif
         _playerPrebuildTask = null;
         _playerPrebuildContext = null;
         _playerPrebuildInsurance = null;
@@ -424,9 +420,9 @@ internal static class ContainersPoolRuntime
         _prebuildEquipmentCtxKey = IntPtr.Zero;
         _prebuildWarningState = 0;
         _prebuildWarningRetries = 0;
-        _prebuiltQuestWarning = null;
         _prebuiltQuestWarningKey = IntPtr.Zero;
         _inItemsPanelShow = false;
+        _inItemsPanelShowFrame = 0;
         _worldRef = null;
         _gridPrewarmPending = false;
         _gridPrewarmDelay = 0;
@@ -440,8 +436,10 @@ internal static class ContainersPoolRuntime
         _layoutPrewarmCursor = 0;
         _layoutPrewarmCreated = 0;
         _layoutPrewarmRetries = 0;
+#if TSB_PROFILING
         _layoutPrewarmTotalMs = 0;
         _layoutPrewarmMaxMs = 0;
+#endif
     }
 
     /// <summary>Updates whether the ItemsPanel is currently showing its Gear tab.</summary>
@@ -494,8 +492,10 @@ internal static class ContainersPoolRuntime
         _layoutPrewarmCursor = 0;
         _layoutPrewarmCreated = 0;
         _layoutPrewarmRetries = 0;
+#if TSB_PROFILING
         _layoutPrewarmTotalMs = 0;
         _layoutPrewarmMaxMs = 0;
+#endif
         _corpsePrewarmPending = true;
         _corpsePrewarmNextFrame = Time.frameCount + PrewarmDelayFrames + 30;
         _corpsePrewarmStep = 0;
@@ -509,7 +509,7 @@ internal static class ContainersPoolRuntime
         // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.
         if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
             _fakeInactiveItemsPanel = IntPtr.Zero;
-        if (_inItemsPanelShow && Time.frameCount > _fakeInactiveFrame + 1) _inItemsPanelShow = false;
+        if (_inItemsPanelShow && Time.frameCount > _inItemsPanelShowFrame + 1) _inItemsPanelShow = false;
         // Safety: a Gear <-> Health keep-loot window spans the synchronous tab switch (plus async
         // UpdateEquipment yields inside ItemsPanel.Show).
         if (_tabSwitchKeepLoot && Time.frameCount - _tabSwitchKeepLootFrame > 5)
@@ -521,7 +521,6 @@ internal static class ContainersPoolRuntime
         // in raid) until the next ItemsPanel.Show consumes it, or a normal Hide/Show/reset clears it.
         TickPendingClose();
         TickDeferredItemViews();
-        TickHudQuickKeep();
         TickCorpsePrewarm();
         TickGridPrewarm();
         TickScreenWarm();
@@ -789,7 +788,9 @@ internal static class ContainersPoolRuntime
                 if (_layoutPrewarmNames == null || _layoutPrewarmCursor >= _layoutPrewarmNames.Count)
                 {
                     _gridPrewarmPending = false;
+#if TSB_PROFILING
                     LogInfo($"prewarm: grid layouts complete, {_gridPrewarmCreated} player + {_layoutPrewarmCreated} template ContainedGridsView(s) built ({_layoutPrewarmTotalMs:F0} ms total, max {_layoutPrewarmMaxMs:F1} ms)");
+#endif
                     return;
                 }
                 // Do not stack prewarm instantiations on top of deferred view work or an imminent open.
@@ -922,8 +923,10 @@ internal static class ContainersPoolRuntime
             _layoutPrewarmNames = names;
             _layoutPrewarmCursor = 0;
             _layoutPrewarmCreated = 0;
+#if TSB_PROFILING
             _layoutPrewarmTotalMs = 0;
             _layoutPrewarmMaxMs = 0;
+#endif
             LogInfo($"prewarm: {names.Count} rig/backpack layout(s) queued for template prewarm");
             return true;
         }
@@ -936,7 +939,9 @@ internal static class ContainersPoolRuntime
 
     private static void PrewarmLayoutByName(string layoutName)
     {
+#if TSB_PROFILING
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
         try
         {
             string key = "L:" + layoutName;
@@ -950,10 +955,12 @@ internal static class ContainersPoolRuntime
             {
                 GridKeys[view.Pointer] = key;
                 _layoutPrewarmCreated++;
+#if TSB_PROFILING
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 _layoutPrewarmTotalMs += ms;
                 if (ms > _layoutPrewarmMaxMs) _layoutPrewarmMaxMs = ms;
                 LogNote("timing", $"prewarm: layout {layoutName} instantiated in {ms:F1}ms");
+#endif
             }
             else
             {
@@ -981,7 +988,6 @@ internal static class ContainersPoolRuntime
         }
         catch { }
         _screenPrewarmRef = null;
-        _screenWarmOffFrame = 0;
         _screenWarmState = 2;
     }
 
@@ -1016,7 +1022,9 @@ internal static class ContainersPoolRuntime
                     }
                 }
                 if (found == null) { _screenWarmState = 2; return; }
+#if TSB_PROFILING
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
                 var tr = found.transform;
                 _screenWarmHome = tr.localPosition;
                 tr.localPosition = _screenWarmHome + new Vector3(100000f, 0f, 0f);
@@ -1024,13 +1032,14 @@ internal static class ContainersPoolRuntime
                 _screenPrewarmRef = found;
                 found.gameObject.SetActive(true);
                 _screenWarmState = 1;
-                _screenWarmOffFrame = frame + 1;
                 _screenWarmDoneFrame = frame;
                 // Resolve+cache the screen CanvasGroup now: the first close's GetComponent<CanvasGroup>()
                 // costs ~2 ms on the close frame.
                 try { GetScreenCanvasGroup(found); } catch { }
+#if TSB_PROFILING
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 LogNote("timing", $"prewarm: InventoryScreen off-canvas activation in {ms:F1}ms");
+#endif
                 return;
             }
             if (_screenWarmState == 1)
@@ -1058,7 +1067,6 @@ internal static class ContainersPoolRuntime
         catch { }
         _screenWarmMoved = false;
         _screenPrewarmRef = null;
-        _screenWarmOffFrame = 0;
         _screenWarmState = 2;
         LogNote("corpse", "prewarm: kept InventoryScreen restored on-canvas for first open");
     }
@@ -1116,13 +1124,16 @@ internal static class ContainersPoolRuntime
                 }
                 return;
             }
+#if TSB_PROFILING
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
             w.Show(quests, MainQuestUnreadWarning.EUnreadWarningType.All, null!, "0");
-            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            _prebuiltQuestWarning = w;
             _prebuiltQuestWarningKey = w.Pointer;
             _prebuildWarningState = 1;
+#if TSB_PROFILING
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             LogNote("timing", $"prebuild: MainQuestUnreadWarning.Show in {ms:F1}ms");
+#endif
         }
         catch (Exception ex)
         {
@@ -1236,10 +1247,14 @@ internal static class ContainersPoolRuntime
             {
                 if (!ip.gameObject.activeSelf)
                 {
+#if TSB_PROFILING
                     long ta = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
                     ip.gameObject.SetActive(true);
+#if TSB_PROFILING
                     double ams = (System.Diagnostics.Stopwatch.GetTimestamp() - ta) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     LogNote("timing", $"prebuild: ItemsPanel root activated off-canvas in {ams:F1}ms");
+#endif
                 }
             }
             catch (Exception ex) { NoteError("prebuild-activate", ex); }
@@ -1247,25 +1262,35 @@ internal static class ContainersPoolRuntime
             // PlayerInventoryController.SetNextProcessLocked (~0.6 ms cold; setting false is a no-op).
             try
             {
+#if TSB_PROFILING
                 long tw = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
                 CameraManager.Instance?.Blur(false, 0.5f);
+#if TSB_PROFILING
                 double wms = (System.Diagnostics.Stopwatch.GetTimestamp() - tw) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 LogNote("timing", $"prewarm: CameraManager.Blur(false) in {wms:F1}ms");
+#endif
             }
             catch (Exception ex) { NoteError("prebuild-blur-warm", ex); }
             try
             {
                 if (invCtrl is EFT.Player.PlayerInventoryController pic)
                 {
+#if TSB_PROFILING
                     long tw = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
                     pic.SetNextProcessLocked(false);
+#if TSB_PROFILING
                     double wms = (System.Diagnostics.Stopwatch.GetTimestamp() - tw) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     LogNote("timing", $"prewarm: SetNextProcessLocked warm in {wms:F1}ms");
+#endif
                 }
             }
             catch (Exception ex) { NoteError("prebuild-lock-warm", ex); }
+#if TSB_PROFILING
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             _playerPrebuildStartTicks = t0;
+#endif
             Il2CppSystem.Threading.Tasks.Task? task = null;
             try
             {
@@ -1280,10 +1305,14 @@ internal static class ContainersPoolRuntime
                 _playerPrebuildPanelsReady = false;
                 return;
             }
+#if TSB_PROFILING
             _playerPrebuildFirstFrameMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+#endif
             bool completed = task == null;
             try { completed = task == null || task.IsCompleted; } catch { completed = true; }
+#if TSB_PROFILING
             LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment started (sync {_playerPrebuildFirstFrameMs:F1}ms, completed={completed})");
+#endif
             if (completed) FinishPlayerPrebuild();
         }
         catch (Exception ex)
@@ -1309,24 +1338,30 @@ internal static class ContainersPoolRuntime
         _prebuildActive = false;
         var task = _playerPrebuildTask;
         bool faulted = false;
+#if TSB_PROFILING
         string faultMsg = string.Empty;
+#endif
         try
         {
             if (task != null && task.IsFaulted)
             {
                 faulted = true;
+#if TSB_PROFILING
                 try { faultMsg = task.Exception?.InnerException?.Message ?? task.Exception?.Message ?? string.Empty; } catch { }
+#endif
             }
         }
         catch { }
-        double ms = _playerPrebuildStartTicks != 0
-            ? (System.Diagnostics.Stopwatch.GetTimestamp() - _playerPrebuildStartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
-            : 0;
         if (faulted)
         {
             _playerPrebuildState = 4;
             _playerPrebuildPanelsReady = false;
-            LogOnce("prebuild-fault", $"prebuild: UpdateEquipment faulted after {ms:F0}ms: {faultMsg}");
+#if TSB_PROFILING
+            double faultMs = _playerPrebuildStartTicks != 0
+                ? (System.Diagnostics.Stopwatch.GetTimestamp() - _playerPrebuildStartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
+                : 0;
+            LogOnce("prebuild-fault", $"prebuild: UpdateEquipment faulted after {faultMs:F0}ms: {faultMsg}");
+#endif
             return;
         }
         bool eqOpen = false, contOpen = false;
@@ -1350,9 +1385,15 @@ internal static class ContainersPoolRuntime
             }
         }
         catch { }
+#if TSB_PROFILING
+        double ms = _playerPrebuildStartTicks != 0
+            ? (System.Diagnostics.Stopwatch.GetTimestamp() - _playerPrebuildStartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
+            : 0;
         LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment finished in {ms:F0}ms (sync {_playerPrebuildFirstFrameMs:F1}ms; equipment={eqOpen} containers={contOpen} quick={_quickShown}; deferred={DeferredItemViews.Count}/{DeferredSlotIcons.Count})");
+#endif
     }
 
+    [System.Diagnostics.Conditional("TSB_PROFILING")]
     internal static void NoteFirstOpenContext(ItemContext? itemContext)
     {
         if (!_enabled || itemContext == null || itemContext.Pointer == IntPtr.Zero) return;
@@ -1366,6 +1407,7 @@ internal static class ContainersPoolRuntime
     internal static void BeginItemsPanelShowScope()
     {
         _inItemsPanelShow = true;
+        _inItemsPanelShowFrame = Time.frameCount;
     }
 
     internal static void EndItemsPanelShowScope()
@@ -1429,7 +1471,9 @@ internal static class ContainersPoolRuntime
             if (!hidden) return;
             if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) { _corpsePrewarmNextFrame = frame + 1; return; }
 
+#if TSB_PROFILING
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
             int step = _corpsePrewarmStep;
             switch (step)
             {
@@ -1496,7 +1540,9 @@ internal static class ContainersPoolRuntime
                 case 4:
                     try { p.UI?.AddDisposable(new Action(() => { })); }
                     catch (Exception ex) { NoteError("corpse-warm-adddisp", ex); }
+#if TSB_PROFILING
                     LogNote("timing", $"prewarm: corpse step {step} in {(System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F1}ms");
+#endif
                     _corpsePrewarmPending = false;
                     _corpsePrewarmStep = 0;
                     LogInfo("prewarm: corpse EquipmentTab clone built ahead of first corpse open");
@@ -1506,8 +1552,10 @@ internal static class ContainersPoolRuntime
                     _corpsePrewarmStep = 0;
                     return;
             }
+#if TSB_PROFILING
             double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             LogNote("timing", $"prewarm: corpse step {step} in {ms:F1}ms");
+#endif
             _corpsePrewarmStep++;
             _corpsePrewarmNextFrame = frame + 2;
         }
@@ -1633,8 +1681,6 @@ internal static class ContainersPoolRuntime
                     _healthParamsMoved = false;
                 }
                 _quickKept = false;
-                _hudQuickMoved = false;
-                _hudQuickRef = null;
                 _healthPanelKey = IntPtr.Zero;
                 _healthPanelAlive = false;
                 _healthPanelMoved = false;
@@ -1974,37 +2020,9 @@ internal static class ContainersPoolRuntime
         }
     }
 
-    private static bool IsHudQuickPanel(InventoryScreenQuickAccessPanel? qp)
-    {
-        if (qp == null || qp.Pointer == IntPtr.Zero || qp.m_CachedPtr == IntPtr.Zero) return false;
-        return HudKeepAliveRuntime.IsHudChild(qp);
-    }
-
-    private static void TickHudQuickKeep()
-    {
-        if (!_hudQuickMoved) return;
-        try
-        {
-            var q = _hudQuickRef;
-            if (q == null || q.Pointer == IntPtr.Zero || q.m_CachedPtr == IntPtr.Zero)
-            {
-                _hudQuickMoved = false;
-                _hudQuickRef = null;
-                return;
-            }
-            if (!q.gameObject.activeSelf) return;
-            var target = _hudQuickHomePos + new Vector3(100000f, 0f, 0f);
-            if ((q.transform.localPosition - target).sqrMagnitude > 1f)
-            {
-                q.transform.localPosition = target;
-                LogOnce("hud-quick-rehide", "keep-alive: HUD QuickAccessPanel re-moved off-canvas (position reset)");
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>InventoryScreenQuickAccessPanel.Show(4) prefix: skip the rebuild when the panel was kept shown
-    /// (ItemsPanel Quick Use bar) or parked off-canvas (HUD QuickAccessPanel, restored here).</summary>
+    /// <summary>InventoryScreenQuickAccessPanel.Show(4) prefix: skip the rebuild when the ItemsPanel Quick Use
+    /// bar was kept shown. The HUD's own QuickAccessPanel is never intercepted (vanilla Show does the
+    /// ShowGameObject + bound view/selector setup it needs to stay visible after closing the inventory).</summary>
     internal static bool TrySkipQuickAccessShow(InventoryScreenQuickAccessPanel? qp)
     {
         if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
@@ -2018,9 +2036,6 @@ internal static class ContainersPoolRuntime
                 LogOnce("quick-keep-show", "keep-alive: QuickAccessPanel.Show skipped (panel already shown & kept)");
                 return true;
             }
-            // HUD QuickAccessPanel: never skip Show. Vanilla Show does ShowGameObject + view/selector
-            // setup; skipping it leaves the HUD Quick Use bar invisible after closing the inventory.
-            if (IsHudQuickPanel(qp)) return false;
             return false;
         }
         catch (Exception ex)
@@ -2039,12 +2054,6 @@ internal static class ContainersPoolRuntime
             {
                 _quickShown = true;
                 _quickKept = false;
-                return;
-            }
-            if (IsHudQuickPanel(qp))
-            {
-                _hudQuickMoved = false;
-                _hudQuickRef = null;
             }
         }
         catch (Exception ex)
@@ -2055,8 +2064,8 @@ internal static class ContainersPoolRuntime
 
     /// <summary>InventoryScreenQuickAccessPanel.Hide prefix. For the ItemsPanel Quick Use bar: Hide is invoked
     /// by the registered ItemsPanel.UI disposable while our fake ItemsPanel.Close disposes its UI; skip it so
-    /// the bar stays shown/active inside the kept ItemsPanel and its UI/subscriptions stay alive. For the
-    /// HUD's QuickAccessPanel: move the panel root off-canvas instead of hiding/disposing it.</summary>
+    /// the bar stays shown/active inside the kept ItemsPanel and its UI/subscriptions stay alive. The HUD's
+    /// QuickAccessPanel always runs vanilla Hide.</summary>
     internal static bool TrySkipQuickAccessHide(InventoryScreenQuickAccessPanel? qp)
     {
         if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
@@ -2075,9 +2084,6 @@ internal static class ContainersPoolRuntime
                 _quickKept = false;
                 return false;
             }
-            // HUD QuickAccessPanel: let vanilla Hide/AnimatedHide/Show run. Skipping the HUD Show left the
-            // bar invisible after closing the inventory; the ~1 ms Hide/Show cost is not worth that.
-            if (IsHudQuickPanel(qp)) return false;
             return false;
         }
         catch (Exception ex)
@@ -2092,7 +2098,6 @@ internal static class ContainersPoolRuntime
         if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
         try
         {
-            if (IsHudQuickPanel(qp)) return false;
             if (IsTrackedQuickPanel(qp))
             {
                 _quickShown = false;
@@ -2125,11 +2130,6 @@ internal static class ContainersPoolRuntime
         {
             try { if (IsAliveComp(_healthPanelRef)) _healthPanelRef!.transform.localPosition = _healthPanelHome; } catch { }
             _healthPanelMoved = false;
-        }
-        if (_hudQuickMoved)
-        {
-            try { if (IsAliveComp(_hudQuickRef)) _hudQuickRef!.transform.localPosition = _hudQuickHomePos; } catch { }
-            _hudQuickMoved = false;
         }
     }
 

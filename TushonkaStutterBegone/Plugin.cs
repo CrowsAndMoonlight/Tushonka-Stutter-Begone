@@ -44,13 +44,13 @@ public sealed class Plugin : BasePlugin
             "General",
             "Prewarm",
             true,
-            "Prewarm pooled inventory views (slot views and grid layouts) during idle frames after a raid starts so the first inventory/container/corpse open is smoother. Requires restarting the game.");
+            "During deployment/idle frames after a raid starts: prebuilds pooled inventory views (slot views, all rig/backpack grid layouts), the raid InventoryScreen / player Gear panels and quest warning off-canvas, and warms the first-close costs, so the first inventory / container / corpse open and close are smoother. Requires restarting the game.");
         var deferredBudgetCfg = Config.Bind(
             "General",
             "DeferredBudgetMs",
             1.0f,
             new ConfigDescription(
-                "Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame in raid loot/corpse/container opens (clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
+                "Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame for raid inventory, loot-container and corpse opens (clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
                 new AcceptableValueRange<float>(0.2f, 5.0f)));
 #if TSB_PROFILING
         var profilingCfg = Config.Bind(

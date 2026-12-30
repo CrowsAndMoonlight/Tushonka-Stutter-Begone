@@ -3609,7 +3609,11 @@ internal static class ContainersPoolRuntime
     /// <summary>Called from the SimpleStashPanel.Show prefix when the original Show will run in raid.</summary>
     internal static void OnSimpleStashShowEnter()
     {
-        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _simpleShowDeferArmed) return;
+        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _simpleShowDeferArmed)
+        {
+            if (_enabled) LogOnce("simple-defer-skip", $"loot: defer scope not entered (grid={_gridDeferOk} slot={_slotDeferOk} screen={IsTrackedRaidScreenAlive()} armed={_simpleShowDeferArmed})");
+            return;
+        }
         _simpleShowDeferArmed = true;
         EnterLootDeferScope();
     }
@@ -3657,7 +3661,10 @@ internal static class ContainersPoolRuntime
         try
         {
             CancelDeferredItemViewsForGrid(gv.Pointer);
-            if (_lootDeferScope <= 0 || magnify) return;
+            if (_lootDeferScope <= 0) return;
+            // Note: SimpleStashPanel container grids (crates/bags/medbags) report magnify=true (their
+            // SearchableItemView has a GridViewMagnifier); deferral is safe there too — the deferred
+            // GridView.CreateItemView call is the same path EFT uses for items added to an open grid.
             var coll = grid?.ItemCollection;
             int count = 0;
             try { if (coll != null) count = coll.Count; } catch { }

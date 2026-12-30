@@ -87,6 +87,7 @@ internal static class ContainersPoolRuntime
     // grid) and killed on following quiet frames via ItemView.Kill.
     private static readonly List<ItemView> ParkedKills = new();
     private static GameObject? _parkRoot;
+    private static int _suppressParkedUntilFrame;
     // > 0 while inside an in-raid container Show (corpse rebuild, container loot, player ContainersPanel,
     // in-raid EquipmentTab.Show): grid/slot item-view creation inside it may be deferred across frames.
     private static int _lootDeferScope;
@@ -2384,6 +2385,10 @@ internal static class ContainersPoolRuntime
                     FlushCorpseTabHide(reason);
                     _urgentCloseUntilFrame = Time.frameCount + 8;
                     _pendingCloseDelayFrames = 0;
+                    // Do not drain parked item-view kills on the pre-open frames or on the open frame
+                    // itself (the ItemsPanel rebuild happens 2 frames after the request): they resume on
+                    // the following quiet frames so they never add to the open frame.
+                    _suppressParkedUntilFrame = Time.frameCount + 2;
                 }
                 try { panel._containersPanel?.Close(); }
                 catch (Exception ex) { NoteError("held-close-containers-" + reason, ex); }
@@ -3589,6 +3594,7 @@ internal static class ContainersPoolRuntime
         _simpleShowDeferArmed = false;
         _containersShowDeferArmed = false;
         _equipmentShowDeferArmed = false;
+        _suppressParkedUntilFrame = 0;
     }
 
     private static bool CreateDeferredItemView(ref DeferredItemView e)
@@ -3675,7 +3681,7 @@ internal static class ContainersPoolRuntime
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= DeferredItemViewBudgetMs) return;
             }
-            while (ParkedKills.Count > 0)
+            while (ParkedKills.Count > 0 && Time.frameCount > _suppressParkedUntilFrame)
             {
                 var iv = ParkedKills[0];
                 ParkedKills.RemoveAt(0);

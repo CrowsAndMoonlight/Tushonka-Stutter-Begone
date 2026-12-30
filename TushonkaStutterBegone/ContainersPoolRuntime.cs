@@ -197,7 +197,8 @@ internal static class ContainersPoolRuntime
     private static IntPtr _corpseHeldEquipmentKey;
     private static List<string>? _corpseHeldItemIds;
     private static int _urgentCloseUntilFrame;
-    private const double DeferredKillBudgetUrgentMs = 3.6;
+    private const double DeferredKillBudgetUrgentMs = 4.0;
+    private const double DeferredKillBudgetUrgentInlineMs = 3.0;
 
     // Container loot (SimpleStashPanel shown by the raid ItemsPanel) tracking, used to keep it open across
     // the Gear <-> Health top-level tab switch like the corpse loot panel.
@@ -445,11 +446,56 @@ internal static class ContainersPoolRuntime
         {
             // Normal mode: only tear down on a frame that was already at or below the normal frame time,
             // one view/chunk per frame, so deferred teardown never turns into its own recurring spike.
-            // Urgent mode (another corpse is about to rebuild in a couple of frames): keep draining views
-            // and kill-chunks within the frame budget so the pooled slot views are released before that
-            // corpse's ContainersPanel.Show reuses them (and nothing spills into its open frame).
-            if (!urgent && Time.unscaledDeltaTime * 1000.0 > DeferredCloseQuietMs) return;
-            double frameBudget = urgent ? DeferredKillBudgetUrgentMs : DeferredKillBudgetMs;
+            if (urgent)
+            {
+                // Urgent mode (another corpse is about to rebuild in a couple of frames): keep draining
+                // views and kill-chunks within the frame budget so the pooled slot views are released
+                // before that corpse's ContainersPanel.Show reuses them.
+                DrainPendingCloseUrgent(DeferredKillBudgetUrgentMs);
+                return;
+            }
+            if (Time.unscaledDeltaTime * 1000.0 > DeferredCloseQuietMs) return;
+            while (PendingClose.Count > 0)
+            {
+                IntPtr key = PendingClose.Dequeue();
+                if (!Pool.TryGetValue(key, out var entry)) continue;
+                if (!entry.NeedsClose) continue;
+                entry.NeedsClose = false;
+                if (!entry.Free) continue;
+                if (!IsAlive(entry.View))
+                {
+                    Pool.Remove(key);
+                    continue;
+                }
+                if (StagePendingViewClose(entry.View, DeferredKillBudgetMs))
+                {
+                    // Heavy view: item views were killed within this frame's budget; keep it queued for
+                    // the next idle frame and close it once its grids are empty.
+                    entry.NeedsClose = true;
+                    PendingClose.Enqueue(key);
+                    return;
+                }
+                CloseQuietly(entry.View);
+                return; // one view per quiet idle frame
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("pending-close", ex);
+        }
+    }
+
+    /// <summary>
+    /// Urgent drain used when another corpse is about to rebuild and needs the pooled slot views: keeps
+    /// closing queued views and killing grid item views in chunks until the frame budget is used up.
+    /// Called from Tick on the pre-open frames and inline from the ItemsPanel.Show request frame.
+    /// </summary>
+    private static void DrainPendingCloseUrgent(double frameBudget)
+    {
+        if (PendingClose.Count == 0) return;
+        try
+        {
+            _pendingCloseDelayFrames = 0;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             while (PendingClose.Count > 0)
             {
@@ -465,27 +511,24 @@ internal static class ContainersPoolRuntime
                 }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 double remainingBudget = frameBudget - elapsed;
-                if (urgent && remainingBudget < 0.3)
+                if (remainingBudget < 0.3)
                 {
                     entry.NeedsClose = true;
                     PendingClose.Enqueue(key);
                     return; // budget used up: continue on the next frame
                 }
-                if (StagePendingViewClose(entry.View, urgent ? remainingBudget : frameBudget))
+                if (StagePendingViewClose(entry.View, remainingBudget))
                 {
-                    // Heavy view: item views were killed within this frame's budget; keep it queued for
-                    // the next idle frame and close it once its grids are empty.
                     entry.NeedsClose = true;
                     PendingClose.Enqueue(key);
-                    return;
+                    return; // budget spent on this heavy view's item-view chunk
                 }
                 CloseQuietly(entry.View);
-                if (!urgent) return; // one view per quiet idle frame
             }
         }
         catch (Exception ex)
         {
-            NoteError("pending-close", ex);
+            NoteError("drain-urgent", ex);
         }
     }
 
@@ -1866,8 +1909,10 @@ internal static class ContainersPoolRuntime
             if (eq == null) return; // plain inventory / container loot: keep the held corpse UI intact off-canvas so a later reopen of the same corpse is still instant
             if (eq.Pointer != IntPtr.Zero && eq.Pointer == _corpseHeldEquipmentKey) return;
             // A different corpse will reuse the tracked ComplexStashPanel, clone tab and pooled slot views
-            // within a couple of frames: tear the held loot UI down urgently.
+            // within a couple of frames: tear the held loot UI down urgently, then immediately use part of
+            // this request frame for one kill/close chunk (Tick on the later pre-open frames drains the rest).
             TeardownHeldCorpseLoot("other-corpse", true);
+            DrainPendingCloseUrgent(DeferredKillBudgetUrgentInlineMs);
         }
         catch (Exception ex)
         {

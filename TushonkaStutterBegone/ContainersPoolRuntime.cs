@@ -1134,6 +1134,20 @@ internal static class ContainersPoolRuntime
 
             _prebuildActive = true;
             _playerPrebuildState = 2;
+            // Activate the ItemsPanel root now, while the screen is still active off-canvas: otherwise the
+            // first open's ItemsPanel.Show SetActive(true) enables the whole prebuilt hierarchy at once
+            // (SetActive ~3 ms + Canvas/layout rebuild ~15 ms). Its OnEnable/canvas work then happens here.
+            try
+            {
+                if (!ip.gameObject.activeSelf)
+                {
+                    long ta = System.Diagnostics.Stopwatch.GetTimestamp();
+                    ip.gameObject.SetActive(true);
+                    double ams = (System.Diagnostics.Stopwatch.GetTimestamp() - ta) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    LogNote("timing", $"prebuild: ItemsPanel root activated off-canvas in {ams:F1}ms");
+                }
+            }
+            catch (Exception ex) { NoteError("prebuild-activate", ex); }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             _playerPrebuildStartTicks = t0;
             Il2CppSystem.Threading.Tasks.Task? task = null;

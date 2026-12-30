@@ -75,26 +75,32 @@ internal static class ContainersPoolRuntime
     // uses for items added to an open grid) in small time-budgeted batches on the following quiet frames.
     private static readonly List<DeferredItemView> DeferredItemViews = new();
     private static bool _gridDeferOk;
-    // Deferred plain equipment-slot icon views (corpse EquipmentTab clone / dogtag slot): inside a heavy
-    // in-raid loot Show, plain SlotView.CreateItemView calls are queued and run on following quiet frames.
+    // Deferred plain equipment-slot icon views (corpse/player EquipmentTab, container slot icons): inside
+    // any in-raid loot/container Show, SlotView.CreateItemView calls are queued and run on following quiet
+    // frames (always-on smoothing for every open, regardless of item count).
     private static readonly List<DeferredSlotItemView> DeferredSlotIcons = new();
     private static bool _slotDeferOk;
     private static bool _deferSlotCreating;
     private const int DeferredSlotIconMaxQueue = 64;
-    // > 0 while inside an in-raid container Show (corpse rebuild, container loot, player ContainersPanel):
-    // grid item-view creation inside it may be deferred across the following quiet frames.
+    // Item views detached from pooled slot grids during an urgent held-corpse teardown: instead of killing
+    // every one synchronously before the next corpse opens, they are parked (deactivated, detached from the
+    // grid) and killed on following quiet frames via ItemView.Kill.
+    private static readonly List<ItemView> ParkedKills = new();
+    private static GameObject? _parkRoot;
+    // > 0 while inside an in-raid container Show (corpse rebuild, container loot, player ContainersPanel,
+    // in-raid EquipmentTab.Show): grid/slot item-view creation inside it may be deferred across frames.
     private static int _lootDeferScope;
     private static int _lootDeferScopeFrame;
     private static int _lootDeferImmediateLeft;
-    private static bool _lootDeferHeavy;
     private static bool _simpleShowDeferArmed;
     private static bool _containersShowDeferArmed;
+    private static bool _equipmentShowDeferArmed;
     private static IntPtr _deferWindowGridKey;
     private static int _deferWindowFrame;
     private static int _deferImmediateLeft;
     // Total grid item views allowed in-frame per in-raid loot/container Show; the rest of the open's
     // item views (across all grids) are spread over the following quiet frames.
-    private const int DeferredImmediateViewsPerOpen = 8;
+    private const int DeferredImmediateViewsPerOpen = 4;
     private const int DeferredItemViewMaxQueue = 160;
     private const double DeferredItemViewBudgetMs = 2.2;
     private const float DeferredItemViewQuietMs = 12.0f;
@@ -272,6 +278,7 @@ internal static class ContainersPoolRuntime
         ClearGridPool(true);
         ClearGridViewPool(true);
         ClearDeferredItemViews();
+        ClearParkedKills();
         PendingClose.Clear();
         _pendingCloseDelayFrames = 0;
         _tabSwitchKeepLoot = false;
@@ -563,11 +570,11 @@ internal static class ContainersPoolRuntime
                     PendingClose.Enqueue(key);
                     return; // budget used up: continue on the next frame
                 }
-                if (StagePendingViewClose(entry.View, remainingBudget))
+                if (ParkPendingViewClose(entry.View, remainingBudget))
                 {
                     entry.NeedsClose = true;
                     PendingClose.Enqueue(key);
-                    return; // budget spent on this heavy view's item-view chunk
+                    return; // budget spent parking this view's item views
                 }
                 CloseQuietly(entry.View);
             }
@@ -3384,11 +3391,7 @@ internal static class ContainersPoolRuntime
 
     internal static void EnterLootDeferScope()
     {
-        if (_lootDeferScope == 0)
-        {
-            _lootDeferImmediateLeft = DeferredImmediateViewsPerOpen;
-            _lootDeferHeavy = false;
-        }
+        if (_lootDeferScope == 0) _lootDeferImmediateLeft = DeferredImmediateViewsPerOpen;
         _lootDeferScope++;
         _lootDeferScopeFrame = Time.frameCount;
     }
@@ -3428,6 +3431,21 @@ internal static class ContainersPoolRuntime
         ExitLootDeferScope();
     }
 
+    /// <summary>Called from the EquipmentTab.Show prefix when the original Show will run in raid.</summary>
+    internal static void OnEquipmentShowEnter()
+    {
+        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _equipmentShowDeferArmed) return;
+        _equipmentShowDeferArmed = true;
+        EnterLootDeferScope();
+    }
+
+    internal static void ExitEquipmentShowDefer()
+    {
+        if (!_equipmentShowDeferArmed) return;
+        _equipmentShowDeferArmed = false;
+        ExitLootDeferScope();
+    }
+
     internal static void OnGridViewShowEnter(GridView? gv, Grid? grid, bool magnify)
     {
         if (!_enabled || !_gridDeferOk || gv == null || gv.Pointer == IntPtr.Zero) return;
@@ -3447,7 +3465,6 @@ internal static class ContainersPoolRuntime
                 return;
             }
             _lootDeferImmediateLeft -= immediate;
-            _lootDeferHeavy = true;
             _deferWindowGridKey = gv.Pointer;
             _deferWindowFrame = Time.frameCount;
             _deferImmediateLeft = immediate;
@@ -3518,10 +3535,10 @@ internal static class ContainersPoolRuntime
     }
 
     /// <summary>
-    /// SlotView.CreateItemView prefix: inside an in-raid loot/container Show that already deferred grid
-    /// item views (heavy open), plain equipment-slot icon views are queued and created on following quiet
-    /// frames instead. SearchableSlotView (container icons with search overlay state) and derived slot
-    /// views stay in-frame.
+    /// SlotView.CreateItemView prefix: inside any in-raid loot/container Show (corpse rebuild, container
+    /// loot, player ContainersPanel / EquipmentTab), slot icon views are queued and created on following
+    /// quiet frames instead. SearchableSlotView icons re-apply their search-overlay state after deferred
+    /// creation; unknown derived slot views stay in-frame.
     /// </summary>
     internal static bool TryDeferSlotItemView(SlotView? slotView, Item? item, IItemOwner? itemOwner)
     {
@@ -3529,8 +3546,9 @@ internal static class ContainersPoolRuntime
         if (slotView.Pointer == IntPtr.Zero || item.Pointer == IntPtr.Zero) return false;
         try
         {
-            if (_lootDeferScope <= 0 || !_lootDeferHeavy) return false;
-            if (slotView.GetType() != typeof(SlotView)) return false;
+            if (_lootDeferScope <= 0) return false;
+            var type = slotView.GetType();
+            if (type != typeof(SlotView) && type != typeof(SearchableSlotView)) return false;
             if (DeferredSlotIcons.Count >= DeferredSlotIconMaxQueue) return false;
             DeferredSlotIcons.Add(new DeferredSlotItemView
             {
@@ -3568,9 +3586,9 @@ internal static class ContainersPoolRuntime
         _lootDeferScope = 0;
         _lootDeferScopeFrame = 0;
         _lootDeferImmediateLeft = 0;
-        _lootDeferHeavy = false;
         _simpleShowDeferArmed = false;
         _containersShowDeferArmed = false;
+        _equipmentShowDeferArmed = false;
     }
 
     private static bool CreateDeferredItemView(ref DeferredItemView e)
@@ -3602,7 +3620,17 @@ internal static class ContainersPoolRuntime
         if (contained == null || contained.Pointer != e.Item.Pointer) return false; // item gone/changed
         if (!sv._isOpen) return false;
         _deferSlotCreating = true;
-        try { sv.CreateItemView(e.Item, e.ItemOwner); }
+        try
+        {
+            sv.CreateItemView(e.Item, e.ItemOwner);
+            if (sv is SearchableSlotView ssv)
+            {
+                // The container icon was skipped during Show while this handler ran with a null ItemView;
+                // re-apply the current search overlay/progress state now that the icon exists.
+                try { ssv.SearchOperationsChangedHandler(); }
+                catch (Exception ex) { NoteError("deferred-slot-search", ex); }
+            }
+        }
         finally { _deferSlotCreating = false; }
         return true;
     }
@@ -3619,13 +3647,24 @@ internal static class ContainersPoolRuntime
             {
                 _lootDeferScope = 0;
                 _lootDeferImmediateLeft = 0;
-                _lootDeferHeavy = false;
                 _simpleShowDeferArmed = false;
                 _containersShowDeferArmed = false;
+                _equipmentShowDeferArmed = false;
             }
-            if (!_enabled || (DeferredItemViews.Count == 0 && DeferredSlotIcons.Count == 0)) return;
+            if (!_enabled || (DeferredItemViews.Count == 0 && DeferredSlotIcons.Count == 0 && ParkedKills.Count == 0)) return;
             if (Time.unscaledDeltaTime * 1000.0 > DeferredItemViewQuietMs) return;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            // Slot icons first (equipment/container icons), then deferred grid item views (backpack first),
+            // then kills of item views parked during an urgent held-corpse teardown.
+            while (DeferredSlotIcons.Count > 0)
+            {
+                var e = DeferredSlotIcons[0];
+                DeferredSlotIcons.RemoveAt(0);
+                try { CreateDeferredSlotIcon(ref e); }
+                catch (Exception ex) { NoteError("deferred-slot-create", ex); }
+                double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (elapsed >= DeferredItemViewBudgetMs) return;
+            }
             while (DeferredItemViews.Count > 0)
             {
                 int last = DeferredItemViews.Count - 1;
@@ -3636,12 +3675,15 @@ internal static class ContainersPoolRuntime
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= DeferredItemViewBudgetMs) return;
             }
-            while (DeferredSlotIcons.Count > 0)
+            while (ParkedKills.Count > 0)
             {
-                var e = DeferredSlotIcons[0];
-                DeferredSlotIcons.RemoveAt(0);
-                try { CreateDeferredSlotIcon(ref e); }
-                catch (Exception ex) { NoteError("deferred-slot-create", ex); }
+                var iv = ParkedKills[0];
+                ParkedKills.RemoveAt(0);
+                try
+                {
+                    if (iv != null && iv.Pointer != IntPtr.Zero && iv.m_CachedPtr != IntPtr.Zero) iv.Kill();
+                }
+                catch (Exception ex) { NoteError("parked-kill", ex); }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= DeferredItemViewBudgetMs) return;
             }
@@ -3649,6 +3691,122 @@ internal static class ContainersPoolRuntime
         catch (Exception ex)
         {
             NoteError("deferred-tick", ex);
+        }
+    }
+
+    // ---- Urgent teardown parking (cheap detach now, ItemView.Kill on following quiet frames) ----
+
+    private static void ClearParkedKills()
+    {
+        for (int i = 0; i < ParkedKills.Count; i++)
+        {
+            var iv = ParkedKills[i];
+            try { if (iv != null && iv.Pointer != IntPtr.Zero && iv.m_CachedPtr != IntPtr.Zero) iv.Kill(); } catch { }
+        }
+        ParkedKills.Clear();
+        try
+        {
+            if (_parkRoot != null && _parkRoot.Pointer != IntPtr.Zero && _parkRoot.m_CachedPtr != IntPtr.Zero)
+                UnityEngine.Object.Destroy(_parkRoot);
+        }
+        catch { }
+        _parkRoot = null;
+    }
+
+    private static GameObject? EnsureParkRoot()
+    {
+        if (_parkRoot != null && _parkRoot.Pointer != IntPtr.Zero && _parkRoot.m_CachedPtr != IntPtr.Zero) return _parkRoot;
+        try
+        {
+            var go = new GameObject("TSB_ParkedItemViews");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            go.SetActive(false);
+            _parkRoot = go;
+            return go;
+        }
+        catch (Exception ex)
+        {
+            NoteError("park-root", ex);
+            return null;
+        }
+    }
+
+    private static bool ParkItemView(ItemView? iv)
+    {
+        if (iv == null || iv.Pointer == IntPtr.Zero || iv.m_CachedPtr == IntPtr.Zero) return false;
+        try
+        {
+            var go = iv.gameObject;
+            if (go == null || go.Pointer == IntPtr.Zero || go.m_CachedPtr == IntPtr.Zero) return false;
+            if (go.activeSelf) go.SetActive(false);
+            var root = EnsureParkRoot();
+            if (root != null) iv.transform.SetParent(root.transform, false);
+            ParkedKills.Add(iv);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("park-itemview", ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Urgent-mode variant of StagePendingViewClose: instead of killing grid item views within the frame
+    /// budget, parks every item view (deactivate + detach from the grid, cheap) so the grid/slot view can be
+    /// closed and reused by the next corpse immediately; ItemView.Kill runs later on quiet frames.
+    /// Returns true while item views remain in the grids (budget used up before all could be parked).
+    /// </summary>
+    private static bool ParkPendingViewClose(SlotView view, double budgetMs)
+    {
+        try
+        {
+            if (view is not SearchableSlotView ssv) return false;
+            var siv = ssv._searchableItemView;
+            if (siv == null || siv.Pointer == IntPtr.Zero) return false;
+            var grids = siv._containedGridsView;
+            if (grids == null || grids.Pointer == IntPtr.Zero) return false;
+            var gvs = grids.GridViews;
+            if (gvs == null) return false;
+
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            for (int i = 0; i < gvs.Length; i++)
+            {
+                var gv = gvs[i];
+                if (gv == null || gv.Pointer == IntPtr.Zero) continue;
+                var dict = gv.ItemViews;
+                if (dict == null || dict.Count == 0) continue;
+                var keys = new List<string>(dict.Count);
+                foreach (var pair in dict) keys.Add(pair.Key);
+                for (int k = 0; k < keys.Count; k++)
+                {
+                    string id = keys[k];
+                    if (!dict.TryGetValue(id, out var iv)) continue;
+                    dict.Remove(id);
+                    ParkItemView(iv);
+                    double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    if (elapsed >= budgetMs)
+                    {
+                        int remaining = 0;
+                        for (int j = i; j < gvs.Length; j++)
+                        {
+                            var g2 = gvs[j];
+                            if (g2 == null || g2.Pointer == IntPtr.Zero) continue;
+                            var d2 = g2.ItemViews;
+                            if (d2 != null) remaining += d2.Count;
+                        }
+                        if (remaining > 0) return true;
+                        // Only the just-skipped keys of this grid none; check the current grid's leftover too.
+                        if (dict.Count > 0) return true;
+                    }
+                }
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("park-pending", ex);
+            return false;
         }
     }
 

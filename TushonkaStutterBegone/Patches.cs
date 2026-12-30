@@ -250,6 +250,7 @@ internal static class Patches
         {
             if (inRaid && ContainersPoolRuntime.TrySkipPlayerEquipmentShow(__instance, equipmentContext, equipment, inventoryController, skills, insurance))
                 return false;
+            if (inRaid) ContainersPoolRuntime.OnEquipmentShowEnter();
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("equipment-show", ex); }
         return true;
@@ -257,6 +258,8 @@ internal static class Patches
 
     internal static void EquipmentTabShowPostfix(EquipmentTab __instance)
     {
+        try { ContainersPoolRuntime.ExitEquipmentShowDefer(); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("equipment-show-defer", ex); }
         ContainersPoolRuntime.OnEquipmentShowFinished(__instance);
     }
 

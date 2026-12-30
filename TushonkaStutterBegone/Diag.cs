@@ -88,6 +88,17 @@ internal static class Diag
         Timed(harmony, statuses, "EquipmentBuildPanel.Show", M(typeof(EquipmentBuildPanel), "Show", 3), nameof(PostEquipBuildShow), 0.25);
         Timed(harmony, statuses, "ItemUiContext.CloseAllWindows", M(typeof(ItemUiContext), "CloseAllWindows", 0), nameof(PostCloseAllWindows), 0.25);
 
+        // First inventory open Show(full) setup breakdown (dev diagnostics only).
+        Timed(harmony, statuses, "InventoryScreen.InitTabs", M(typeof(InventoryScreen), "InitTabs", -1), nameof(PostInitTabs), 0.15);
+        Timed(harmony, statuses, "InventoryScreen.ConfigureCustomizationTab", M(typeof(InventoryScreen), "ConfigureCustomizationTab", -1), nameof(PostConfigCustomTab), 0.15);
+        Timed(harmony, statuses, "InventoryScreen.ConfigurePrestigeTab", M(typeof(InventoryScreen), "ConfigurePrestigeTab", -1), nameof(PostConfigPrestigeTab), 0.15);
+        Timed(harmony, statuses, "InventoryScreen.ShowWithTab", M(typeof(InventoryScreen), "ShowWithTab", -1), nameof(PostShowWithTab), 0.15);
+        Timed(harmony, statuses, "InventoryScreen.ShowTab", M(typeof(InventoryScreen), "ShowTab", -1), nameof(PostShowTab), 0.15);
+        Timed(harmony, statuses, "InventoryScreen.TrySwitchTab", M(typeof(InventoryScreen), "TrySwitchTab", -1), nameof(PostTrySwitchTab), 0.15);
+        Timed(harmony, statuses, "Tab.Deselect", M(typeof(Tab), "Deselect", -1), nameof(PostTabDeselect), 0.15);
+        Timed(harmony, statuses, "TabGroup.SelectTabInternal", M(typeof(EFT.UI.TabGroup), "SelectTabInternal", -1), nameof(PostSelectTabInternal), 0.15);
+        Timed(harmony, statuses, "MainQuestUnreadWarning.Show", M(typeof(EFT.UI.Quests.MainQuestUnreadWarning), "Show", -1), nameof(PostQuestWarningShow), 0.15);
+
         var setActive = typeof(GameObject).GetMethod("SetActive", new[] { typeof(bool) });
         if (setActive == null) statuses["diag GameObject.SetActive"] = "target_not_found";
         else
@@ -164,6 +175,15 @@ internal static class Diag
     public static void PostEquipHide(long __state) => Log(__state, "EquipmentTab.Hide");
     public static void PostContainersShow(long __state) => Log(__state, "ContainersPanel.Show");
     public static void PostContainersClose(long __state) => Log(__state, "ContainersPanel.Close");
+    public static void PostInitTabs(long __state) => LogTimed(__state, nameof(PostInitTabs), "InventoryScreen.InitTabs");
+    public static void PostConfigCustomTab(long __state) => LogTimed(__state, nameof(PostConfigCustomTab), "InventoryScreen.ConfigureCustomizationTab");
+    public static void PostConfigPrestigeTab(long __state) => LogTimed(__state, nameof(PostConfigPrestigeTab), "InventoryScreen.ConfigurePrestigeTab");
+    public static void PostShowWithTab(long __state) => LogTimed(__state, nameof(PostShowWithTab), "InventoryScreen.ShowWithTab");
+    public static void PostShowTab(long __state) => LogTimed(__state, nameof(PostShowTab), "InventoryScreen.ShowTab");
+    public static void PostTrySwitchTab(long __state) => LogTimed(__state, nameof(PostTrySwitchTab), "InventoryScreen.TrySwitchTab");
+    public static void PostTabDeselect(long __state) => LogTimed(__state, nameof(PostTabDeselect), "Tab.Deselect");
+    public static void PostSelectTabInternal(long __state) => LogTimed(__state, nameof(PostSelectTabInternal), "TabGroup.SelectTabInternal");
+    public static void PostQuestWarningShow(long __state) => LogTimed(__state, nameof(PostQuestWarningShow), "MainQuestUnreadWarning.Show");
     public static void PostSearchableItemShow(long __state, CompoundItem compoundItem)
     {
         try

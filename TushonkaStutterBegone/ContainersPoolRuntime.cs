@@ -257,9 +257,25 @@ internal static class ContainersPoolRuntime
     // SetActive[InventoryScreen, True] ~4.2 ms paid on the first inventory open).
     private static int _screenWarmState; // 0 not started, 1 active off-canvas, 2 done
     private static int _screenWarmOffFrame;
+    private static int _screenWarmDoneFrame;
     private static InventoryScreen? _screenPrewarmRef;
     private static Vector3 _screenWarmHome;
     private static bool _screenWarmMoved;
+    // Player ItemsPanel prebuild during deployment: once the slot/layout/corpse/screen prewarms finish
+    // and the raid screen is active off-canvas, run the ItemsPanel's UpdateEquipment once there so the
+    // heavy first-open player builds (EquipmentTab.Show, HealthParametersPanel.Show, ContainersPanel.Show)
+    // happen during deploy. The existing keep-alive hooks then skip those Shows on the real first open.
+    private static int _playerPrebuildState; // 0 not started, 2 in-flight, 3 done, 4 skipped/failed
+    private static int _playerPrebuildRetries;
+    private static long _playerPrebuildStartTicks;
+    private static double _playerPrebuildFirstFrameMs;
+    private static Il2CppSystem.Threading.Tasks.Task? _playerPrebuildTask;
+    private static EmptyItemContext? _playerPrebuildContext;
+    private static InsuranceCompany? _playerPrebuildInsurance;
+    private static bool _prebuildActive;
+    private static bool _playerPrebuildPanelsReady;
+    private static bool _playerPrebuildInterrupted;
+    private static IntPtr _prebuildEquipmentCtxKey;
     // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
     // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
     private static bool _complexPanelMoved;
@@ -384,8 +400,20 @@ internal static class ContainersPoolRuntime
         RestoreScreenWarmIfNeeded();
         _screenWarmState = 0;
         _screenWarmOffFrame = 0;
+        _screenWarmDoneFrame = 0;
         _screenPrewarmRef = null;
         _screenWarmMoved = false;
+        _playerPrebuildState = 0;
+        _playerPrebuildRetries = 0;
+        _playerPrebuildStartTicks = 0;
+        _playerPrebuildFirstFrameMs = 0;
+        _playerPrebuildTask = null;
+        _playerPrebuildContext = null;
+        _playerPrebuildInsurance = null;
+        _prebuildActive = false;
+        _playerPrebuildPanelsReady = false;
+        _playerPrebuildInterrupted = false;
+        _prebuildEquipmentCtxKey = IntPtr.Zero;
         _worldRef = null;
         _gridPrewarmPending = false;
         _gridPrewarmDelay = 0;
@@ -483,6 +511,7 @@ internal static class ContainersPoolRuntime
         TickCorpsePrewarm();
         TickGridPrewarm();
         TickScreenWarm();
+        TickPlayerPrebuild();
         if (!_prewarmEnabled || !_prewarmScheduled) return;
         if (_prewarmDelay > 0)
         {
@@ -982,6 +1011,7 @@ internal static class ContainersPoolRuntime
                 found.gameObject.SetActive(true);
                 _screenWarmState = 1;
                 _screenWarmOffFrame = frame + 1;
+                _screenWarmDoneFrame = frame;
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 LogNote("timing", $"prewarm: InventoryScreen off-canvas activation in {ms:F1}ms");
                 return;
@@ -1014,6 +1044,182 @@ internal static class ContainersPoolRuntime
         _screenWarmOffFrame = 0;
         _screenWarmState = 2;
         LogNote("corpse", "prewarm: kept InventoryScreen restored on-canvas for first open");
+    }
+
+    private static void TickPlayerPrebuild()
+    {
+        if (_playerPrebuildState == 0)
+        {
+            if (!_prewarmEnabled || _worldRef == null) return;
+            if (_prewarmScheduled || _gridPrewarmPending || _corpsePrewarmPending) return;
+            if (_screenWarmState != 1 || _screenPrewarmRef == null || !IsScreenAlive(_screenPrewarmRef)) return;
+            if (_screenWarmDoneFrame == 0 || Time.frameCount < _screenWarmDoneFrame + 2) return;
+            if (_screenKey != IntPtr.Zero || _lastPlainItemsFrame != int.MinValue) { _playerPrebuildState = 4; return; }
+            if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+            if (PendingClose.Count > 0 || DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0 || ParkedKills.Count > 0) return;
+            if (Time.frameCount <= _urgentCloseUntilFrame) return;
+            TryStartPlayerPrebuild();
+            return;
+        }
+        if (_playerPrebuildState == 2)
+        {
+            bool completed = true;
+            try { var t = _playerPrebuildTask; completed = t == null || t.IsCompleted; }
+            catch { completed = true; }
+            if (completed) FinishPlayerPrebuild();
+        }
+    }
+
+    private static void TryStartPlayerPrebuild()
+    {
+        try
+        {
+            var screen = _screenPrewarmRef;
+            var world = _worldRef;
+            if (screen == null || world == null) { _playerPrebuildState = 4; return; }
+            ItemsPanel? ip = null;
+            try { ip = screen._itemsPanel; } catch { }
+            if (ip == null || ip.Pointer == IntPtr.Zero || ip.m_CachedPtr == IntPtr.Zero) { _playerPrebuildState = 4; return; }
+            var player = world.MainPlayer;
+            if (player == null || player.Pointer == IntPtr.Zero) { RetryPlayerPrebuildRefs(); return; }
+            InventoryEquipment? equipment = null;
+            InventoryController? invCtrl = null;
+            Inventory? inv = null;
+            IHealthController? health = null;
+            Profile? profile = null;
+            SkillManager? skills = null;
+            ItemUiContext? itemUi = null;
+            try
+            {
+                equipment = player.Equipment;
+                invCtrl = player.InventoryController;
+                inv = player.Inventory;
+                if (equipment == null && inv != null) equipment = inv.Equipment;
+                try { health = player.ActiveHealthController; } catch { health = null; }
+                if (health == null) health = player.HealthController;
+                profile = player.Profile;
+                skills = player.Skills;
+                itemUi = ItemUiContext.Instance;
+            }
+            catch (Exception ex) { NoteError("prebuild-refs", ex); }
+            if (equipment == null || invCtrl == null || inv == null || health == null || profile == null || skills == null || itemUi == null)
+            {
+                RetryPlayerPrebuildRefs();
+                return;
+            }
+            var insurance = new InsuranceCompany(null!, profile);
+            _playerPrebuildInsurance = insurance;
+            var sourceCtx = new EmptyItemContext(EItemViewType.Inventory);
+            _playerPrebuildContext = sourceCtx;
+
+            ip._inventoryController = invCtrl;
+            ip._inventory = inv;
+            ip._health = health;
+            ip._itemUiContext = itemUi;
+            ip._skills = skills;
+            ip._profile = profile;
+            ip._insurance = insurance;
+            ip._currentTab = ItemsPanel.EItemsTab.Gear;
+            ip._wasClosed = false;
+
+            // Track the player identity/panel early so the prebuild's own Show hooks bind the panels as
+            // the player's (the real first open re-sets the same keys in NoteRaidController/NoteRaidScreen).
+            _playerInventoryControllerKey = invCtrl.Pointer;
+            _playerEquipmentKey = equipment.Pointer;
+            _playerEquipmentRef = equipment;
+            _itemsPanelRef = ip;
+            _itemsPanelKey = ip.Pointer;
+            _gearTabActive = true;
+            _prebuildEquipmentCtxKey = IntPtr.Zero;
+
+            _prebuildActive = true;
+            _playerPrebuildState = 2;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _playerPrebuildStartTicks = t0;
+            Il2CppSystem.Threading.Tasks.Task? task = null;
+            try
+            {
+                task = ip.UpdateEquipment(equipment, sourceCtx, true, true);
+                _playerPrebuildTask = task;
+            }
+            catch (Exception ex)
+            {
+                NoteError("prebuild-start", ex);
+                _prebuildActive = false;
+                _playerPrebuildState = 4;
+                _playerPrebuildPanelsReady = false;
+                return;
+            }
+            _playerPrebuildFirstFrameMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            bool completed = task == null;
+            try { completed = task == null || task.IsCompleted; } catch { completed = true; }
+            LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment started (sync {_playerPrebuildFirstFrameMs:F1}ms, completed={completed})");
+            if (completed) FinishPlayerPrebuild();
+        }
+        catch (Exception ex)
+        {
+            NoteError("prebuild-tick", ex);
+            _prebuildActive = false;
+            _playerPrebuildState = 4;
+        }
+    }
+
+    private static void RetryPlayerPrebuildRefs()
+    {
+        _playerPrebuildRetries++;
+        if (_playerPrebuildRetries > 600)
+        {
+            _playerPrebuildState = 4;
+            LogOnce("prebuild-skip", "prebuild: player refs unavailable; first open builds normally");
+        }
+    }
+
+    private static void FinishPlayerPrebuild()
+    {
+        _prebuildActive = false;
+        var task = _playerPrebuildTask;
+        bool faulted = false;
+        string faultMsg = string.Empty;
+        try
+        {
+            if (task != null && task.IsFaulted)
+            {
+                faulted = true;
+                try { faultMsg = task.Exception?.InnerException?.Message ?? task.Exception?.Message ?? string.Empty; } catch { }
+            }
+        }
+        catch { }
+        double ms = _playerPrebuildStartTicks != 0
+            ? (System.Diagnostics.Stopwatch.GetTimestamp() - _playerPrebuildStartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
+            : 0;
+        if (faulted)
+        {
+            _playerPrebuildState = 4;
+            _playerPrebuildPanelsReady = false;
+            LogOnce("prebuild-fault", $"prebuild: UpdateEquipment faulted after {ms:F0}ms: {faultMsg}");
+            return;
+        }
+        bool eqOpen = false, contOpen = false;
+        try
+        {
+            var ip = _itemsPanelRef;
+            eqOpen = ip != null && ip._equipmentPanel != null && IsOpenEquipmentTab(ip._equipmentPanel);
+            contOpen = ip != null && ip._containers != null && IsOpenContainersPanel(ip._containers);
+        }
+        catch { }
+        _playerPrebuildState = 3;
+        _playerPrebuildPanelsReady = eqOpen || contOpen;
+        LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment finished in {ms:F0}ms (sync {_playerPrebuildFirstFrameMs:F1}ms; equipment={eqOpen} containers={contOpen}; deferred={DeferredItemViews.Count}/{DeferredSlotIcons.Count})");
+    }
+
+    internal static void NoteFirstOpenContext(ItemContext? itemContext)
+    {
+        if (!_enabled || itemContext == null || itemContext.Pointer == IntPtr.Zero) return;
+        try
+        {
+            LogOnce("first-open-ctx", $"prebuild: first open context {itemContext.GetType().Name} viewType={(int)itemContext.ViewType} (prebuild used Inventory={(int)EItemViewType.Inventory}, panelsReady={_playerPrebuildPanelsReady}, state={_playerPrebuildState})");
+        }
+        catch { }
     }
 
     private static ComplexStashPanel? FindCorpsePrewarmPanel()
@@ -1184,6 +1390,16 @@ internal static class ContainersPoolRuntime
                     ResetPlayerState();
                 return;
             }
+            if (_screenKey == IntPtr.Zero)
+            {
+                if (_playerPrebuildState == 3 && _playerPrebuildPanelsReady && !_playerPrebuildInterrupted)
+                    LogOnce("prebuild-first-open", "prebuild: first open uses prebuilt player panels");
+                else if (_playerPrebuildState != 4 && _playerPrebuildState != 3)
+                {
+                    _playerPrebuildInterrupted = true;
+                    LogOnce("prebuild-interrupted", $"prebuild: first open arrived during prebuild state={_playerPrebuildState}");
+                }
+            }
             var invCtrl = controller.InventoryController;
             if (invCtrl == null) return;
             var inv = invCtrl.Inventory;
@@ -1237,9 +1453,12 @@ internal static class ContainersPoolRuntime
                 _hudQuickKept = false;
                 _hudQuickMoved = false;
                 _hudQuickRef = null;
-                _healthParamsKey = IntPtr.Zero;
-                _healthParamsAlive = false;
-                _healthParamsMoved = false;
+                if (!(_playerPrebuildState == 3 && _playerPrebuildPanelsReady && !_playerPrebuildInterrupted))
+                {
+                    _healthParamsKey = IntPtr.Zero;
+                    _healthParamsAlive = false;
+                    _healthParamsMoved = false;
+                }
                 _healthPanelKey = IntPtr.Zero;
                 _healthPanelAlive = false;
                 _healthPanelMoved = false;
@@ -2310,7 +2529,9 @@ internal static class ContainersPoolRuntime
                 return false;
             }
 
-            ApplyContainersRefs(panel, parentContext, inventoryController, skills, insurance);
+            bool prebuildCtx = _playerPrebuildInterrupted && parentContext != null && parentContext.Pointer != IntPtr.Zero
+                && parentContext.Pointer == _prebuildEquipmentCtxKey;
+            if (!prebuildCtx) ApplyContainersRefs(panel, parentContext, inventoryController, skills, insurance);
             if (!panel.gameObject.activeSelf) panel.gameObject.SetActive(true);
             if (_prewarmEnabled && _complexPanelKey == IntPtr.Zero && !_corpsePrewarmPending)
             {
@@ -3080,9 +3301,17 @@ internal static class ContainersPoolRuntime
                 return false; // let the normal Show rebuild it
             }
 
-            if (equipment != null) tab._equipment = equipment;
-            if (inventoryController != null) tab._inventoryController = inventoryController;
-            ApplyEquipmentRefs(tab, equipmentContext, inventoryController, skills, insurance);
+            if (_prebuildActive && _playerPrebuildState == 2 && _prebuildEquipmentCtxKey == IntPtr.Zero
+                && equipmentContext != null && equipmentContext.Pointer != IntPtr.Zero)
+                _prebuildEquipmentCtxKey = equipmentContext.Pointer;
+            bool prebuildCtx = _playerPrebuildInterrupted && equipmentContext != null && equipmentContext.Pointer != IntPtr.Zero
+                && equipmentContext.Pointer == _prebuildEquipmentCtxKey;
+            if (!prebuildCtx)
+            {
+                if (equipment != null) tab._equipment = equipment;
+                if (inventoryController != null) tab._inventoryController = inventoryController;
+                ApplyEquipmentRefs(tab, equipmentContext, inventoryController, skills, insurance);
+            }
             if (_equipTabMoved)
             {
                 try { tab.transform.localPosition = _equipTabHomeLocalPos; } catch { }
@@ -3742,7 +3971,7 @@ internal static class ContainersPoolRuntime
     /// <summary>Called from the ContainersPanel.Show prefix when the original Show will run in raid.</summary>
     internal static void OnContainersShowEnter()
     {
-        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _containersShowDeferArmed) return;
+        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _containersShowDeferArmed) return;
         _containersShowDeferArmed = true;
         EnterLootDeferScope();
         if (_deferAllGridViewsOnce)
@@ -3762,7 +3991,7 @@ internal static class ContainersPoolRuntime
     /// <summary>Called from the EquipmentTab.Show prefix when the original Show will run in raid.</summary>
     internal static void OnEquipmentShowEnter()
     {
-        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _equipmentShowDeferArmed) return;
+        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _equipmentShowDeferArmed) return;
         _equipmentShowDeferArmed = true;
         EnterLootDeferScope();
     }

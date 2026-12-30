@@ -63,7 +63,11 @@ internal static class Patches
         try
         {
             fast = ContainersPoolRuntime.TryFastShowScreen(__instance, healthController, controller, questController, achievementsController, prestigeController, lootItem, tab, session, itemContext, showAsGridContent);
-            if (!fast) ContainersPoolRuntime.EndRaidClose();
+            if (!fast)
+            {
+                ContainersPoolRuntime.NoteFirstOpenContext(itemContext);
+                ContainersPoolRuntime.EndRaidClose();
+            }
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("show-full", ex); }
 

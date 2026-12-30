@@ -516,7 +516,88 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   = 69.4 ms (`TabGroup.SelectTabInternal` 61.7 + `Tasks Panel` SetActive 9.8 ms); first-time raid end/loading
   frames in the second run (`FixedUpdate.ScriptRunBehaviourFixedUpdate` 188.6 ms, `WaitForLastPresentation`
   37 ms, `UIElementsRenderBatchModeOffscreen` 42.1 ms).
-- HealthyInventory and LiveGearPreview compatibility tests and final release rebuild/re-audit follow.
+- LiveGearPreview compatibility test and final release rebuild/re-audit follow.
+
+### HealthyInventory compatibility (Step 3)
+- HealthyInventory 2.1.1 (`com.mybutthasarash.healthyinventory`, SPT 5.0 port, upstream
+  `JoelHauser/healthyinventory` tag `v2.1.1` / commit `e601aaf`; installed `HealthyInventory.dll`
+  58,368 bytes, SHA256 `DB9CC0652D3BA6FE2B5BE16B01B472519D1B54C4F6D92FCD30BB866BBCC62F6A`).
+  It patches `InventoryScreen.Show(controller)` (prefix), `InventoryScreen.Close` (postfix),
+  `ItemsPanel.UpdateEquipment` (prefix+postfix) and health-parameter value/colour methods. On the raid
+  Gear tab (when `Show health beside gear in raid` is on) its `HealthColumn` borrows the player's
+  `ItemsPanel._healthPanel` (`InventoryScreenHealthPanel`), reparents it under its own right-hand host
+  and calls `_panel.Show`/`Close`; the vanilla Health tab keeps the normal left health panel (intended
+  HealthyInventory design; the right column is Gear-tab only). With the column setting off,
+  HealthyInventory uses its health-key in-place mode instead.
+- Conflict 1 - borrowed health panel: TSB's `InventoryScreenHealthPanel` keep-alive moved/kept the
+  panel off-canvas and intercepted HealthyInventory's `Show`/`Close` calls on it. Fix: when
+  HealthyInventory is loaded, TSB leaves that panel completely vanilla (`Detected` guards
+  `TrySkipPlayerHealthPanelClose`, `TrySkipPlayerHealthPanelShow`, `OnHealthPanelShowFinished`); no
+  TSB health-panel off-canvas keep-alive in that case. HealthyInventory owns placement/teardown.
+- Conflict 2 - held corpse loot root: TSB keeps a closed corpse's `ComplexStashPanel` root active
+  off-canvas (`_corpseHeld` / `_complexPanelMoved`) for instant same-corpse reopen, but
+  `HealthColumn.Refresh` checks `_simpleLoot.activeSelf`, `_complexLoot.activeSelf` and
+  `this.gameObject.activeSelf` to decide whether loot is covering the column; it saw the held corpse as
+  active loot and would hide its column after any corpse was looted. Fix (`HealthyInventoryCompat.cs`):
+  Harmony transpiler on `HealthyInventory.HealthColumn.Refresh` redirects all 3
+  `GameObject.get_activeSelf` calls to `ContainersPoolRuntime.IsActiveSelfForHealthyInventory(GameObject)`.
+  The helper returns false only for TSB's tracked `_complexPanelRef` root while
+  `_corpseHeld || _complexPanelMoved || !_complexPanelShown`; every other object returns its real
+  `activeSelf`. Fallback for unsupported versions / missing call site / exception:
+  `HealthyInventoryCompat.DeactivateHeldCorpseRoot` deactivates the held `ComplexStashPanel.gameObject`
+  in both `TryKeepComplexStashOnClose` hold paths so HealthyInventory's own `activeSelf` check works.
+- Conflict 3 - close cleanup on TSB kept close: TSB's kept close skips `InventoryScreen.Close` via a
+  Harmony prefix returning false, but Harmony still runs HealthyInventory's close postfix, which calls
+  `HealthColumn.EndFor`/`InPlaceHealth.UntrackFor` and dismantles the combined column (`Combined layout
+  off; health panel returned to Left Panel` logged immediately after TSB's
+  `InventoryScreen.Close skipped`). TSB's next fast-show open skips `Show(full)`/`UpdateEquipment`, so
+  HealthyInventory never re-combined: first open was correct, later opens lost the right column until
+  Gear -> Health -> Gear forced `UpdateEquipment`. Patching the tiny forwarding helper
+  (`InventoryPatches.ScreenClosePostfix`) never fired (JIT-inlined), and patching the nested
+  registered postfix (`InventoryPatches+ScreenClosePatch.Postfix`) also applied/logged but never fired
+  (inlined into Harmony's Close wrapper). Fix: Harmony prefixes on the large non-inlined
+  `HealthyInventory.HealthColumn.End()` and `HealthyInventory.InPlaceHealth.Untrack()`; a one-shot
+  `_hiSkipClosePostfix` flag is armed in `TryKeepScreenOnClose` when HealthyInventory is detected and
+  consumed by `ContainersPoolRuntime.ConsumeHealthyInventoryCloseSkip()`, whose prefix returns false to
+  skip that cleanup once. Flag is cleared at `Tick()` start and consumed synchronously during the kept
+  close, so real closes, loot flushes, tab switches and world teardown still run HealthyInventory's
+  normal cleanup/combine and real opens re-combine via `UpdateEquipment`.
+- Mode/fallback: `HealthyInventoryCompat.ScreenKeepDisabled => NoScreenKeep || (Detected &&
+  !IsColumnEnabled())`, where `IsColumnEnabled()` reads HealthyInventory's `Plugin.Enabled.Value`
+  (`Show health beside gear in raid`). With the column setting off (health-key in-place mode) TSB
+  disables its kept-close/fast-show path so vanilla `Show`/`UpdateEquipment` handles the in-place view
+  every open. `NoScreenKeep` is also forced when the cleanup hooks are missing/patch throws or when an
+  unknown HealthyInventory version or failed refresh shim takes the fallback path (together with
+  `DeactivateHeldCorpseRoot`). Both compat shims (`DynamicMapsCompat`, `HealthyInventoryCompat`) are
+  applied on the first runtime `Tick()` as well as `OnWorldStarted`, before any inventory UI action.
+- Verified in a profiling raid with HealthyInventory 2.1.1 only (DynamicMaps folder removed for
+  isolation; tested build 166,400 bytes, SHA256
+  `9C6317DBA4348D33125CC8F3A57B8920E8319F7398D14128113FD1BB7DD77E5D`; after the test the unsupported-
+  version fallback was tightened to also disable kept-close/fast-show, rebuilt as profiling
+  `B3F820F786E736581DFD523F5A15D5A672DAE341121D6861316C0520B8310929`, release
+  `82D4D22E756190F3B8B014ABCE8CA0ABB64AE5957BD14FDFEF783E1391FAB3C1`; final release rebuild follows
+  Step 3). Log showed `compat: healthyinventory: version 2.1.1.0, activeSelf shim applied to
+  HealthColumn.Refresh (3 call(s))`, `cleanup guard applied to HealthColumn.End + InPlaceHealth.Untrack`,
+  `compat: HealthyInventory saw held off-canvas corpse loot root as inactive`, and
+  `compat: HealthyInventory cleanup skipped for TSB kept close (layout stays alive)` on the kept close;
+  `Combined layout off` appeared only on the deliberate tab switch, loot flushes and final teardown,
+  never on a plain kept close. User confirmed the right health column on every Gear open (plain
+  close/reopen, after looting, after a Health-tab round trip), vanilla Health tab, normal loot/container
+  layout, and no performance, visual or logic issues. No TSB or HealthyInventory errors; only standard
+  EFT noise (`FirearmsAnimator.SetBoltCatch` NREs in `Player.OnDestroy` at raid end).
+- Measurements from that run (`events-20261230-193930-291.jsonl`, 39 inventory events, all fix hooks
+  `ok`, baseline ~6.4-8.0 ms; deltas = worstFrameMs - baselineFrameMs): first open
+  `InventoryScreen.Show(controller)` 23.547 ms (delta +15.8); first `ItemsPanel.Show` window 37.613 ms
+  (delta +29.86) including HealthyInventory's own one-time combined column build
+  (`TabGroup.SelectTabInternal` 23.55 ms; later combined opens ~1.7 ms). Deploy `UpdateEquipment`
+  window 46.285 ms (delta +37.33, includes deploy prebuild and quest-warning prebuild). Later plain
+  fast-show opens `Show(controller)` 9.2-10.5 ms (delta +1.4-2.7), `ItemsPanel.Show` windows 8.3-16.4 ms
+  (delta +1.8-8.5). Plain closes 9.2-16.0 ms (delta +2.0-8.1; first kept close +8.05, later mostly
+  +2.0-3.6). Loot/container opens `ItemsPanel.Show` 9.4-14.2 ms (delta +3.1-7.9), loot close 14.4 ms
+  (delta +7.7). No new spikes beyond HealthyInventory's first combined layout build.
+- Benign HealthyInventory log warning `The health column's parent is not active; the health panel may
+  show incomplete.` appears on combined opens before HealthyInventory activates its column; the layout
+  is correct in game (verified), not a TSB error.
 
 ## Useful tools (outside repo, in temp)
 

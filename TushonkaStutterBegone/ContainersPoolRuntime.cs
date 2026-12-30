@@ -188,6 +188,7 @@ internal static class ContainersPoolRuntime
     private static Vector3 _screenHomeLocalPos;
     private static bool _screenMoved;
     private static IntPtr _screenGoKey;
+    private static bool _hiSkipClosePostfix;
 
     // ItemsPanel keep-active state: Close is replaced by UI.Dispose() only, and Show is presented a
     // "not active" root via a scoped GameObject.get_activeSelf override so its vanilla body runs
@@ -385,6 +386,7 @@ internal static class ContainersPoolRuntime
         _screenHomeLocalPos = default;
         _screenMoved = false;
         _screenGoKey = IntPtr.Zero;
+        _hiSkipClosePostfix = false;
         _fakeInactiveItemsPanel = IntPtr.Zero;
         _fakeInactiveFrame = 0;
 
@@ -476,7 +478,11 @@ internal static class ContainersPoolRuntime
     {
         ResetPlayerState();
         _worldRef = world;
-        if (_enabled) DynamicMapsCompat.EnsureApplied();
+        if (_enabled)
+        {
+            DynamicMapsCompat.EnsureApplied();
+            HealthyInventoryCompat.EnsureApplied();
+        }
         if (!_enabled || !_prewarmEnabled) return;
         _prewarmScheduled = true;
         _prewarmDelay = PrewarmDelayFrames;
@@ -511,9 +517,13 @@ internal static class ContainersPoolRuntime
     internal static void Tick()
     {
         if (!_enabled) return;
+        // Apply soft-compat shims at the first runtime frame (all plugins loaded, before any inventory UI action).
+        DynamicMapsCompat.EnsureApplied();
+        HealthyInventoryCompat.EnsureApplied();
         // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.
         if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
             _fakeInactiveItemsPanel = IntPtr.Zero;
+        _hiSkipClosePostfix = false;
         if (_inItemsPanelShow && Time.frameCount > _inItemsPanelShowFrame + 1) _inItemsPanelShow = false;
         // Safety: a Gear <-> Health keep-loot window spans the synchronous tab switch (plus async
         // UpdateEquipment yields inside ItemsPanel.Show).
@@ -1755,7 +1765,7 @@ internal static class ContainersPoolRuntime
     internal static void NoteCloseAction(InventoryScreen.InventoryScreenController? controller)
     {
         _keepThisClose = false;
-        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
         try
         {
             var screen = controller.Screen;
@@ -2214,7 +2224,7 @@ internal static class ContainersPoolRuntime
 
     internal static bool TrySkipPlayerHealthPanelClose(UIElement? element)
     {
-        if (!_enabled || element is not InventoryScreenHealthPanel hp) return false;
+        if (!_enabled || HealthyInventoryCompat.Detected || element is not InventoryScreenHealthPanel hp) return false;
         try
         {
             if (!IsTrackedRaidScreenAlive()) return false;
@@ -2245,7 +2255,7 @@ internal static class ContainersPoolRuntime
 
     internal static bool TrySkipPlayerHealthPanelShow(InventoryScreenHealthPanel? hp)
     {
-        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return false;
+        if (!_enabled || HealthyInventoryCompat.Detected || hp == null || hp.Pointer == IntPtr.Zero) return false;
         try
         {
             if (hp.Pointer != _healthPanelKey || !_healthPanelAlive || !_healthPanelMoved) return false;
@@ -2265,7 +2275,7 @@ internal static class ContainersPoolRuntime
 
     internal static void OnHealthPanelShowFinished(InventoryScreenHealthPanel? hp)
     {
-        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return;
+        if (!_enabled || HealthyInventoryCompat.Detected || hp == null || hp.Pointer == IntPtr.Zero) return;
         try
         {
             var ip = _itemsPanelRef;
@@ -2289,7 +2299,7 @@ internal static class ContainersPoolRuntime
     {
         bool keep = _keepThisClose;
         _keepThisClose = false;
-        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
@@ -2357,6 +2367,7 @@ internal static class ContainersPoolRuntime
 #endif
 
             _screenKept = true;
+            if (HealthyInventoryCompat.Detected) _hiSkipClosePostfix = true;
             LogOnce("keep-screen-close", "keep-alive: raid InventoryScreen.Close skipped (screen hidden, kept alive)");
             return true;
         }
@@ -2377,7 +2388,7 @@ internal static class ContainersPoolRuntime
         QuestController? questController, AchievementsController? achievementsController, PrestigeController? prestigeController,
         CompoundItem? lootItem, EInventoryTab tab, IEftSession? session, ItemContext? itemContext, bool showAsGridContent)
     {
-            if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || screen == null || screen.Pointer == IntPtr.Zero) return false;
+            if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
         try
         {
             CancelScreenWarmForOpen(screen);
@@ -2661,6 +2672,58 @@ internal static class ContainersPoolRuntime
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Transpiler target for Healthy Inventory's HealthColumn.Refresh (soft compatibility shim in
+    /// <see cref="HealthyInventoryCompat"/>): reports TSB's held off-canvas corpse loot root as inactive
+    /// so Healthy Inventory's loot-panel check does not hide its health column after a corpse was closed.
+    /// Every other GameObject returns its real activeSelf value.
+    /// </summary>
+    internal static bool IsActiveSelfForHealthyInventory(GameObject? go)
+    {
+        if (go == null) return false;
+        try
+        {
+            if (_enabled)
+            {
+                IntPtr ptr = go.Pointer;
+                var cp = _complexPanelRef;
+                if (ptr != IntPtr.Zero && cp != null && cp.Pointer != IntPtr.Zero && cp.m_CachedPtr != IntPtr.Zero
+                    && _complexPanelKey != IntPtr.Zero && cp.Pointer == _complexPanelKey
+                    && (_corpseHeld || _complexPanelMoved || !_complexPanelShown))
+                {
+                    try
+                    {
+                        var rootGo = cp.gameObject;
+                        if (rootGo != null && rootGo.Pointer == ptr)
+                        {
+                            LogOnce("compat-hi-held-corpse", "compat: HealthyInventory saw held off-canvas corpse loot root as inactive");
+                            return false;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return go.activeSelf;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Harmony prefix target for Healthy Inventory's HealthColumn.End / InPlaceHealth.Untrack: true while
+    /// TSB's kept screen close is skipping InventoryScreen.Close, so Healthy Inventory keeps its combined
+    /// health column (or in-place health view) alive for the next fast-show open. Consumes the one-shot flag.
+    /// </summary>
+    internal static bool ConsumeHealthyInventoryCloseSkip()
+    {
+        if (!_enabled || !_hiSkipClosePostfix) return false;
+        _hiSkipClosePostfix = false;
+        LogOnce("compat-hi-close-skip", "compat: HealthyInventory cleanup skipped for TSB kept close (layout stays alive)");
+        return true;
     }
 
     /// <summary>Called from ItemsPanel.Show prefix to track plain vs loot state on the raid screen.</summary>
@@ -3432,6 +3495,10 @@ internal static class ContainersPoolRuntime
                 _corpseTabHideDelay = 0;
                 try { panel.UI.Dispose(); } // <Show>b__14_0: ItemUiContext.UnregisterView(equipmentContext)
                 catch (Exception ex) { NoteError("corpse-close-ui", ex); }
+                if (HealthyInventoryCompat.DeactivateHeldCorpseRoot)
+                {
+                    try { panel.gameObject.SetActive(false); } catch (Exception ex) { NoteError("corpse-hi-hide", ex); }
+                }
                 _complexPanelShown = false;
                 _complexKeptForTabSwitch = false;
                 LogOnce("corpse-held-close", "corpse: ComplexStashPanel.Close replaced (loot UI held intact off-canvas for instant reopen)");
@@ -3459,6 +3526,10 @@ internal static class ContainersPoolRuntime
             catch (Exception ex) { NoteError("corpse-close-containers", ex); }
             try { panel.UI?.Dispose(); }
             catch (Exception ex) { NoteError("corpse-close-ui", ex); }
+            if (HealthyInventoryCompat.DeactivateHeldCorpseRoot)
+            {
+                try { panel.gameObject.SetActive(false); } catch (Exception ex) { NoteError("corpse-hi-hide-fallback", ex); }
+            }
             if (searchActive)
             {
                 // Tear the pooled slot views down promptly (no idle delay) so the searchable views close

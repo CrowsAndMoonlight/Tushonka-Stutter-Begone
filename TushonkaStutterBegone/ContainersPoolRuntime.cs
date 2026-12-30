@@ -60,7 +60,7 @@ internal static class ContainersPoolRuntime
     private static readonly Dictionary<string, List<ContainedGridsView>> GridPool = new();
     private static readonly Dictionary<IntPtr, string> GridKeys = new();
     private const int GridPoolMaxPerKey = 8;
-    private const int GridPoolMaxTotal = 48;
+    private const int GridPoolMaxTotal = 128;
     private static bool _gridPoolOk;
     // Pooled GridView instances cloned from GeneratedGridsView._gridViewTemplate (pockets, backpacks...):
     // vanilla instantiates a fresh GridView clone per grid on every GeneratedGridsView.Show (~0.3 ms each)
@@ -144,6 +144,17 @@ internal static class ContainersPoolRuntime
     private static int _gridPrewarmRetries;
     private static List<Item>? _gridPrewarmItems;
     private static List<string>? _gridPrewarmKeys;
+    // Idle prewarm of every raid rig/backpack layout template (VestTemplate.RigLayoutName /
+    // BackpackTemplate.GridLayoutName from ItemFactory.ItemTemplates): a corpse/container open with a layout
+    // never seen before otherwise pays a cold ContainedGridsView.CreateGrids (~2-10 ms ResourcesCache.Pop +
+    // Object.Instantiate).
+    private static bool _layoutPrewarmBuilt;
+    private static List<string>? _layoutPrewarmNames;
+    private static int _layoutPrewarmCursor;
+    private static int _layoutPrewarmCreated;
+    private static int _layoutPrewarmRetries;
+    private static double _layoutPrewarmTotalMs;
+    private static double _layoutPrewarmMaxMs;
 
     // Raid keep-alive state (player's own inventory only).
     private static IntPtr _playerInventoryControllerKey;
@@ -355,6 +366,13 @@ internal static class ContainersPoolRuntime
         _gridPrewarmRetries = 0;
         _gridPrewarmItems = null;
         _gridPrewarmKeys = null;
+        _layoutPrewarmBuilt = false;
+        _layoutPrewarmNames = null;
+        _layoutPrewarmCursor = 0;
+        _layoutPrewarmCreated = 0;
+        _layoutPrewarmRetries = 0;
+        _layoutPrewarmTotalMs = 0;
+        _layoutPrewarmMaxMs = 0;
     }
 
     /// <summary>Updates whether the ItemsPanel is currently showing its Gear tab.</summary>
@@ -402,6 +420,13 @@ internal static class ContainersPoolRuntime
         _gridPrewarmRetries = 0;
         _gridPrewarmItems = null;
         _gridPrewarmKeys = null;
+        _layoutPrewarmBuilt = false;
+        _layoutPrewarmNames = null;
+        _layoutPrewarmCursor = 0;
+        _layoutPrewarmCreated = 0;
+        _layoutPrewarmRetries = 0;
+        _layoutPrewarmTotalMs = 0;
+        _layoutPrewarmMaxMs = 0;
     }
 
     internal static void Tick()
@@ -670,8 +695,31 @@ internal static class ContainersPoolRuntime
             if (_gridPrewarmItems == null || _gridPrewarmKeys == null) { _gridPrewarmPending = false; return; }
             if (_gridPrewarmCursor >= _gridPrewarmItems.Count)
             {
-                _gridPrewarmPending = false;
-                LogInfo($"prewarm: grid layouts complete, {_gridPrewarmCreated} ContainedGridsView(s) built ({string.Join(", ", _gridPrewarmKeys)})");
+                if (!_layoutPrewarmBuilt)
+                {
+                    if (!TryBuildLayoutPrewarmQueue())
+                    {
+                        _layoutPrewarmRetries++;
+                        if (_layoutPrewarmRetries > 300)
+                        {
+                            _gridPrewarmPending = false;
+                            LogInfo("prewarm: layout templates unavailable; template layout prewarm skipped");
+                        }
+                        return;
+                    }
+                    _layoutPrewarmBuilt = true;
+                }
+                if (_layoutPrewarmNames == null || _layoutPrewarmCursor >= _layoutPrewarmNames.Count)
+                {
+                    _gridPrewarmPending = false;
+                    LogInfo($"prewarm: grid layouts complete, {_gridPrewarmCreated} player + {_layoutPrewarmCreated} template ContainedGridsView(s) built ({_layoutPrewarmTotalMs:F0} ms total, max {_layoutPrewarmMaxMs:F1} ms)");
+                    return;
+                }
+                // Do not stack prewarm instantiations on top of deferred view work or an imminent open.
+                if (PendingClose.Count > 0 || DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0 || ParkedKills.Count > 0) return;
+                if (Time.frameCount <= _urgentCloseUntilFrame) return;
+                string layoutName = _layoutPrewarmNames[_layoutPrewarmCursor++];
+                PrewarmLayoutByName(layoutName);
                 return;
             }
             int idx = _gridPrewarmCursor++;
@@ -766,12 +814,78 @@ internal static class ContainersPoolRuntime
         }
         _gridPrewarmItems = items;
         _gridPrewarmKeys = keys;
-        if (items.Count == 0)
-        {
-            _gridPrewarmPending = false;
-            LogInfo("prewarm: grid layouts skipped (no layout items found on player)");
-        }
+        if (items.Count == 0) LogInfo("prewarm: no player layout items found; template layout prewarm will still run");
         return true;
+    }
+
+    private static bool TryBuildLayoutPrewarmQueue()
+    {
+        try
+        {
+            var factory = Comfort.Common.Singleton<ItemFactory>.Instance;
+            if (factory == null || factory.Pointer == IntPtr.Zero) return false;
+            var templates = factory.ItemTemplates;
+            if (templates == null) return false;
+            var names = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var pair in templates)
+            {
+                var tpl = pair.Value;
+                if (tpl == null) continue;
+                string? layout = null;
+                if (tpl is VestTemplate vt) layout = vt.RigLayoutName;
+                else if (tpl is BackpackTemplate bt) layout = bt.GridLayoutName;
+                if (string.IsNullOrEmpty(layout)) continue;
+                if (!seen.Add(layout!)) continue;
+                string key = "L:" + layout;
+                if (GridPool.TryGetValue(key, out var pooled) && pooled.Count > 0) continue;
+                names.Add(layout!);
+            }
+            _layoutPrewarmNames = names;
+            _layoutPrewarmCursor = 0;
+            _layoutPrewarmCreated = 0;
+            _layoutPrewarmTotalMs = 0;
+            _layoutPrewarmMaxMs = 0;
+            LogInfo($"prewarm: {names.Count} rig/backpack layout(s) queued for template prewarm");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LogOnce("layout-prewarm-build", $"layout prewarm queue failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void PrewarmLayoutByName(string layoutName)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            string key = "L:" + layoutName;
+            var template = EFT.Utilities.ResourcesCache.Pop<ContainedGridsView>("UI/Rig Layouts/" + layoutName);
+            if (template == null || template.Pointer == IntPtr.Zero) return;
+            var view = UnityEngine.Object.Instantiate(template);
+            if (view == null || view.Pointer == IntPtr.Zero || view.m_CachedPtr == IntPtr.Zero) return;
+            try { if (view.gameObject.activeSelf) view.gameObject.SetActive(false); } catch { }
+            try { view.transform.SetParent(null, false); } catch { }
+            if (AddGridToPool(key, view))
+            {
+                GridKeys[view.Pointer] = key;
+                _layoutPrewarmCreated++;
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                _layoutPrewarmTotalMs += ms;
+                if (ms > _layoutPrewarmMaxMs) _layoutPrewarmMaxMs = ms;
+                LogNote("timing", $"prewarm: layout {layoutName} instantiated in {ms:F1}ms");
+            }
+            else
+            {
+                try { UnityEngine.Object.Destroy(view.gameObject); } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            LogOnce("layout-prewarm-" + layoutName, $"layout prewarm {layoutName} failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private static void TickCorpsePrewarm()

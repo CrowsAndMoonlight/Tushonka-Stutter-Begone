@@ -813,7 +813,18 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   present in release; all hook targets remain concrete non-generic methods, no generic methods and
   no async `MoveNext` methods are patched.
 - Final verification: deployed to `C:\SPT\BepInEx\Plugins\Tushonka-Stutter-Begone\TushonkaStutterBegone.dll`
-  for the user's final in-game smoke test; release verification results appended after the run.
+  (100,352 bytes, SHA256 `F7497B5E9BC7E7458169ACD6B6209FA3D78F3892A9873DB2D34AEC86495FA158`) and
+  tested in a full-release run with DynamicMaps 1.4.1 + HealthyInventory 2.1.1 + LiveGearPreview
+  1.5.0 installed. User reported no issues, everything as expected (magazine load/unload, multiple
+  container looting, open/close cycles, Gear <-> Health). Release log (`LogOutput.log`, 1361 lines)
+  contained only `Loading [Tushonka-Stutter-Begone 1.9.0]` and `Tushonka-Stutter-Begone 1.9.0
+  loaded.` from TSB (no compat/profiling lines); no new `events-*.jsonl` was created (newest event
+  file remained the earlier profiling run `events-20261230-210143-895.jsonl`); only standard EFT
+  exit-time noise (`FirearmsAnimator.SetBoltCatch` NREs in `Player.OnDestroy`, missing `Voice`
+  asset). The config file still had a leftover `[Profiling]` section from profiling builds, which the
+  release ignores and does not create; it was removed after the run so the config now contains only
+  the 3 release keys (`General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs`). Deployed DLL
+  hash matched the final artifact.
 
 ## Useful tools (outside repo, in temp)
 

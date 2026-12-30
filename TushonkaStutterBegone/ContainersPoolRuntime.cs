@@ -187,6 +187,7 @@ internal static class ContainersPoolRuntime
     private static int _lastPlainItemsFrame = int.MinValue;
     private static Vector3 _screenHomeLocalPos;
     private static bool _screenMoved;
+    private static IntPtr _screenGoKey;
 
     // ItemsPanel keep-active state: Close is replaced by UI.Dispose() only, and Show is presented a
     // "not active" root via a scoped GameObject.get_activeSelf override so its vanilla body runs
@@ -257,6 +258,7 @@ internal static class ContainersPoolRuntime
     private static InventoryScreen? _screenPrewarmRef;
     private static Vector3 _screenWarmHome;
     private static bool _screenWarmMoved;
+    private static IntPtr _screenWarmGoKey;
     // Player ItemsPanel prebuild during deployment: once the slot/layout/corpse/screen prewarms finish
     // and the raid screen is active off-canvas, run the ItemsPanel's UpdateEquipment once there so the
     // heavy first-open player builds (EquipmentTab.Show, HealthParametersPanel.Show, ContainersPanel.Show)
@@ -382,6 +384,7 @@ internal static class ContainersPoolRuntime
         _lastPlainItemsFrame = int.MinValue;
         _screenHomeLocalPos = default;
         _screenMoved = false;
+        _screenGoKey = IntPtr.Zero;
         _fakeInactiveItemsPanel = IntPtr.Zero;
         _fakeInactiveFrame = 0;
 
@@ -405,6 +408,7 @@ internal static class ContainersPoolRuntime
         _screenWarmDoneFrame = 0;
         _screenPrewarmRef = null;
         _screenWarmMoved = false;
+        _screenWarmGoKey = IntPtr.Zero;
         _playerPrebuildState = 0;
         _playerPrebuildRetries = 0;
 #if TSB_PROFILING
@@ -472,6 +476,7 @@ internal static class ContainersPoolRuntime
     {
         ResetPlayerState();
         _worldRef = world;
+        if (_enabled) DynamicMapsCompat.EnsureApplied();
         if (!_enabled || !_prewarmEnabled) return;
         _prewarmScheduled = true;
         _prewarmDelay = PrewarmDelayFrames;
@@ -988,12 +993,14 @@ internal static class ContainersPoolRuntime
         }
         catch { }
         _screenPrewarmRef = null;
+        _screenWarmGoKey = IntPtr.Zero;
         _screenWarmState = 2;
     }
 
     private static void TickScreenWarm()
     {
         if (_screenWarmState == 2 || !_enabled || !_prewarmEnabled) return;
+        if (DynamicMapsCompat.NoRootKeepAlive) { _screenWarmState = 2; return; }
         if (_screenKey != IntPtr.Zero || _screenRef != null) { _screenWarmState = 2; return; }
         if (_gridPrewarmPending || _prewarmScheduled || _corpsePrewarmPending) return;
         int frame = Time.frameCount;
@@ -1030,6 +1037,7 @@ internal static class ContainersPoolRuntime
                 tr.localPosition = _screenWarmHome + new Vector3(100000f, 0f, 0f);
                 _screenWarmMoved = true;
                 _screenPrewarmRef = found;
+                try { _screenWarmGoKey = found.gameObject.Pointer; } catch { _screenWarmGoKey = IntPtr.Zero; }
                 found.gameObject.SetActive(true);
                 _screenWarmState = 1;
                 _screenWarmDoneFrame = frame;
@@ -1067,6 +1075,7 @@ internal static class ContainersPoolRuntime
         catch { }
         _screenWarmMoved = false;
         _screenPrewarmRef = null;
+        _screenWarmGoKey = IntPtr.Zero;
         _screenWarmState = 2;
         LogNote("corpse", "prewarm: kept InventoryScreen restored on-canvas for first open");
     }
@@ -1664,6 +1673,7 @@ internal static class ContainersPoolRuntime
                 RestoreMovedScreenIfNeeded();
                 RestoreItemsPanelIfNeeded();
                 _screenKey = screen.Pointer;
+                try { _screenGoKey = screen.gameObject.Pointer; } catch { _screenGoKey = IntPtr.Zero; }
                 _screenKept = false;
                 _keepThisClose = false;
                 _lootShown = false;
@@ -1745,7 +1755,7 @@ internal static class ContainersPoolRuntime
     internal static void NoteCloseAction(InventoryScreen.InventoryScreenController? controller)
     {
         _keepThisClose = false;
-        if (!_enabled || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
         try
         {
             var screen = controller.Screen;
@@ -2279,7 +2289,7 @@ internal static class ContainersPoolRuntime
     {
         bool keep = _keepThisClose;
         _keepThisClose = false;
-        if (!_enabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
@@ -2367,7 +2377,7 @@ internal static class ContainersPoolRuntime
         QuestController? questController, AchievementsController? achievementsController, PrestigeController? prestigeController,
         CompoundItem? lootItem, EInventoryTab tab, IEftSession? session, ItemContext? itemContext, bool showAsGridContent)
     {
-            if (!_enabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
+            if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || screen == null || screen.Pointer == IntPtr.Zero) return false;
         try
         {
             CancelScreenWarmForOpen(screen);
@@ -2555,7 +2565,7 @@ internal static class ContainersPoolRuntime
     /// </summary>
     internal static bool TryKeepInventoryScreenOnHide(UIScreen? uiScreen)
     {
-        if (!_enabled || uiScreen is not InventoryScreen screen) return false;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || uiScreen is not InventoryScreen screen) return false;
         try
         {
             if (_screenKey == IntPtr.Zero || screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
@@ -2582,7 +2592,7 @@ internal static class ContainersPoolRuntime
     /// </summary>
     internal static bool TryKeepInventoryScreenOnShow(UIScreen? uiScreen)
     {
-        if (!_enabled || uiScreen is not InventoryScreen screen) return false;
+        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || uiScreen is not InventoryScreen screen) return false;
         try
         {
             if (_screenKey == IntPtr.Zero || screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
@@ -2613,6 +2623,42 @@ internal static class ContainersPoolRuntime
         catch (Exception ex)
         {
             NoteError("keep-screen-show", ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Transpiler target for DynamicMaps' MapPeekComponent.Update (soft compatibility shim in
+    /// <see cref="DynamicMapsCompat"/>): reports the raid InventoryScreen as inactive while our keep-alive
+    /// holds it active off-canvas (deploy warm before first open, or kept closed), so DynamicMaps' minimap
+    /// and peek overlay keep working. Every other GameObject returns its real activeInHierarchy value.
+    /// </summary>
+    internal static bool IsActiveInHierarchyForDynamicMaps(GameObject? go)
+    {
+        if (go == null) return false;
+        try
+        {
+            if (_enabled)
+            {
+                IntPtr ptr = go.Pointer;
+                if (ptr != IntPtr.Zero)
+                {
+                    if (_screenWarmMoved && ptr == _screenWarmGoKey)
+                    {
+                        LogOnce("compat-dm-peek-warm", "compat: DynamicMaps saw deploy-warmed off-canvas InventoryScreen as inactive");
+                        return false;
+                    }
+                    if ((_screenMoved || _screenKept) && ptr == _screenGoKey)
+                    {
+                        LogOnce("compat-dm-peek-closed", "compat: DynamicMaps saw kept-closed off-canvas InventoryScreen as inactive");
+                        return false;
+                    }
+                }
+            }
+            return go.activeInHierarchy;
+        }
+        catch
+        {
             return false;
         }
     }

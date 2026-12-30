@@ -52,6 +52,9 @@ internal static class ContainersPoolRuntime
     private static int _pendingCloseDelayFrames;
     private const int PendingCloseDelayFrames = 2;
     private const float DeferredCloseQuietMs = 8.8f;
+    // Heavy searchable slot views (rig/backpack full of items) are torn down by killing their grid item
+    // views in small time-budgeted chunks across idle frames instead of closing 30+ item views at once.
+    private const double DeferredKillBudgetMs = 1.25;
     // Pooled ContainedGridsView instances (the per-container grid layouts created by
     // SearchableItemView.Show): keyed by layout template name ("L:<LayoutName>") or fallback prefab pointer.
     private static readonly Dictionary<string, List<ContainedGridsView>> GridPool = new();
@@ -428,6 +431,14 @@ internal static class ContainersPoolRuntime
                     Pool.Remove(key);
                     continue;
                 }
+                if (StagePendingViewClose(entry.View))
+                {
+                    // Heavy view: item views were killed within this frame's budget; keep it queued for
+                    // the next quiet idle frame and close it once its grids are empty.
+                    entry.NeedsClose = true;
+                    PendingClose.Enqueue(key);
+                    return;
+                }
                 CloseQuietly(entry.View);
                 return; // one view per idle frame
             }
@@ -435,6 +446,67 @@ internal static class ContainersPoolRuntime
         catch (Exception ex)
         {
             NoteError("pending-close", ex);
+        }
+    }
+
+    /// <summary>
+    /// Kills grid item views of a pending SearchableSlotView in a small time-budgeted chunk and removes
+    /// them from GridView.ItemViews. Returns true while item views remain (the view stays queued for the
+    /// next idle frame); returns false when the view can be closed normally on this frame.
+    /// </summary>
+    private static bool StagePendingViewClose(SlotView view)
+    {
+        try
+        {
+            if (view is not SearchableSlotView ssv) return false;
+            var siv = ssv._searchableItemView;
+            if (siv == null || siv.Pointer == IntPtr.Zero) return false;
+            var grids = siv._containedGridsView;
+            if (grids == null || grids.Pointer == IntPtr.Zero) return false;
+            var gvs = grids.GridViews;
+            if (gvs == null) return false;
+
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            int remaining = 0;
+            for (int i = 0; i < gvs.Length; i++)
+            {
+                var gv = gvs[i];
+                if (gv == null || gv.Pointer == IntPtr.Zero) continue;
+                var dict = gv.ItemViews;
+                if (dict == null || dict.Count == 0) continue;
+
+                var keys = new List<string>(dict.Count);
+                foreach (var pair in dict) keys.Add(pair.Key);
+                for (int k = 0; k < keys.Count; k++)
+                {
+                    string id = keys[k];
+                    if (!dict.TryGetValue(id, out var iv)) continue;
+                    dict.Remove(id);
+                    if (iv != null && iv.Pointer != IntPtr.Zero && iv.m_CachedPtr != IntPtr.Zero)
+                    {
+                        try { iv.Kill(); }
+                        catch (Exception ex) { NoteError("stage-kill", ex); }
+                    }
+                    double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    if (elapsed >= DeferredKillBudgetMs)
+                    {
+                        for (int j = i; j < gvs.Length; j++)
+                        {
+                            var g2 = gvs[j];
+                            if (g2 == null || g2.Pointer == IntPtr.Zero) continue;
+                            var d2 = g2.ItemViews;
+                            if (d2 != null) remaining += d2.Count;
+                        }
+                        return remaining > 0;
+                    }
+                }
+            }
+            return false; // all grids emptied within budget: close the view on this frame
+        }
+        catch (Exception ex)
+        {
+            NoteError("stage-pending", ex);
+            return false;
         }
     }
 

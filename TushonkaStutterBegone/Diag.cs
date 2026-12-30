@@ -43,6 +43,7 @@ internal static class Diag
         Timed(harmony, statuses, "GridView.PrepareItems", M(typeof(GridView), "PrepareItems", 0), nameof(PostGridPrepareItems), 0.15);
         Timed(harmony, statuses, "GridView.CreateItemView", M(typeof(GridView), "CreateItemView", 4), nameof(PostGridCreateItemView), 0.15);
         Timed(harmony, statuses, "GridView.Close", M(typeof(GridView), "Close", 0), nameof(PostGridClose), 0.2);
+        Timed(harmony, statuses, "ItemView.Kill", M(typeof(ItemView), "Kill", 0), nameof(PostItemViewKill), 0.12);
         Timed(harmony, statuses, "SearchableView.Show", M(typeof(SearchableView), "Show", 2), nameof(PostSearchableViewShow), 0.2);
         Timed(harmony, statuses, "SearchableSlotView.CreateSlots", M(typeof(SearchableSlotView), "CreateSlots", 1), nameof(PostCreateSlots), 0.2);
         Timed(harmony, statuses, "SlotView.Show", M(typeof(SlotView), "Show", 7), nameof(PostSlotViewShow), 0.2);
@@ -196,6 +197,7 @@ internal static class Diag
     public static void PostGridPrepareItems(long __state) => LogTimed(__state, nameof(PostGridPrepareItems), "GridView.PrepareItems");
     public static void PostGridCreateItemView(long __state) => LogTimed(__state, nameof(PostGridCreateItemView), "GridView.CreateItemView");
     public static void PostGridClose(long __state) => LogTimed(__state, nameof(PostGridClose), "GridView.Close");
+    public static void PostItemViewKill(long __state) => LogTimed(__state, nameof(PostItemViewKill), "ItemView.Kill");
     public static void PostSearchableViewShow(long __state) => LogTimed(__state, nameof(PostSearchableViewShow), "SearchableView.Show");
     public static void PostCreateSlots(long __state) => LogTimed(__state, nameof(PostCreateSlots), "SearchableSlotView.CreateSlots");
     public static void PostSlotViewShow(long __state, Slot slot)

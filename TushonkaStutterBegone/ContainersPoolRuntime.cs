@@ -249,6 +249,17 @@ internal static class ContainersPoolRuntime
     private static ComplexStashPanel? _corpsePrewarmPanel;
     private static int _corpsePrewarmStep;
     private static int _corpsePrewarmStartFrame;
+    // Defer every grid item view of the first in-raid player ContainersPanel.Show build (its worst frame is
+    // the first player rig/backpack/pockets grid build; the cold first GridItemView (~5 ms) moves to a
+    // following quiet frame).
+    private static bool _deferAllGridViewsOnce;
+    // One off-canvas warm frame of the raid InventoryScreen root during deployment (warms the cold
+    // SetActive[InventoryScreen, True] ~4.2 ms paid on the first inventory open).
+    private static int _screenWarmState; // 0 not started, 1 active off-canvas, 2 done
+    private static int _screenWarmOffFrame;
+    private static InventoryScreen? _screenPrewarmRef;
+    private static Vector3 _screenWarmHome;
+    private static bool _screenWarmMoved;
     // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
     // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
     private static bool _complexPanelMoved;
@@ -369,6 +380,12 @@ internal static class ContainersPoolRuntime
         _corpsePrewarmPanel = null;
         _corpsePrewarmStep = 0;
         _corpsePrewarmStartFrame = 0;
+        _deferAllGridViewsOnce = false;
+        RestoreScreenWarmIfNeeded();
+        _screenWarmState = 0;
+        _screenWarmOffFrame = 0;
+        _screenPrewarmRef = null;
+        _screenWarmMoved = false;
         _worldRef = null;
         _gridPrewarmPending = false;
         _gridPrewarmDelay = 0;
@@ -465,6 +482,7 @@ internal static class ContainersPoolRuntime
         TickHudQuickKeep();
         TickCorpsePrewarm();
         TickGridPrewarm();
+        TickScreenWarm();
         if (!_prewarmEnabled || !_prewarmScheduled) return;
         if (_prewarmDelay > 0)
         {
@@ -905,6 +923,107 @@ internal static class ContainersPoolRuntime
         }
     }
 
+    private static void RestoreScreenWarmIfNeeded()
+    {
+        if (!_screenWarmMoved) return;
+        _screenWarmMoved = false;
+        var s = _screenPrewarmRef;
+        try
+        {
+            if (s != null && s.Pointer != IntPtr.Zero && s.m_CachedPtr != IntPtr.Zero)
+            {
+                s.transform.localPosition = _screenWarmHome;
+                if (s.gameObject != null && s.gameObject.activeSelf) s.gameObject.SetActive(false);
+            }
+        }
+        catch { }
+        _screenPrewarmRef = null;
+        _screenWarmOffFrame = 0;
+        _screenWarmState = 2;
+    }
+
+    private static void TickScreenWarm()
+    {
+        if (_screenWarmState == 2 || !_enabled || !_prewarmEnabled) return;
+        if (_screenKey != IntPtr.Zero || _screenRef != null) { _screenWarmState = 2; return; }
+        if (_gridPrewarmPending || _prewarmScheduled || _corpsePrewarmPending) return;
+        int frame = Time.frameCount;
+        try
+        {
+            if (_screenWarmState == 0)
+            {
+                if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+                InventoryScreen? found = null;
+                var all = UnityEngine.Resources.FindObjectsOfTypeAll<InventoryScreen>();
+                if (all != null)
+                {
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        var s = all[i];
+                        if (s == null || s.Pointer == IntPtr.Zero || s.m_CachedPtr == IntPtr.Zero) continue;
+                        try
+                        {
+                            if (s.gameObject == null || !s.gameObject.scene.IsValid()) continue;
+                            if (s._itemsPanel == null || s._itemsPanel.Pointer == IntPtr.Zero) continue;
+                            if (s.gameObject.activeInHierarchy) continue;
+                            found = s;
+                            break;
+                        }
+                        catch { }
+                    }
+                }
+                if (found == null) { _screenWarmState = 2; return; }
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                var tr = found.transform;
+                _screenWarmHome = tr.localPosition;
+                tr.localPosition = _screenWarmHome + new Vector3(100000f, 0f, 0f);
+                _screenWarmMoved = true;
+                _screenPrewarmRef = found;
+                found.gameObject.SetActive(true);
+                _screenWarmState = 1;
+                _screenWarmOffFrame = frame + 1;
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                LogNote("timing", $"prewarm: InventoryScreen off-canvas activation in {ms:F1}ms");
+                return;
+            }
+            if (_screenWarmState == 1 && frame >= _screenWarmOffFrame)
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                var s = _screenPrewarmRef;
+                if (s != null && s.Pointer != IntPtr.Zero && s.m_CachedPtr != IntPtr.Zero)
+                {
+                    if (s.gameObject != null && s.gameObject.activeSelf) s.gameObject.SetActive(false);
+                    if (_screenWarmMoved) { s.transform.localPosition = _screenWarmHome; _screenWarmMoved = false; }
+                }
+                _screenPrewarmRef = null;
+                _screenWarmOffFrame = 0;
+                _screenWarmState = 2;
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                LogNote("timing", $"prewarm: InventoryScreen off-canvas deactivation in {ms:F1}ms");
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("screen-warm", ex);
+            RestoreScreenWarmIfNeeded();
+        }
+    }
+
+    private static void CancelScreenWarmForOpen(InventoryScreen? screen)
+    {
+        if (!_screenWarmMoved || screen == null || _screenPrewarmRef == null) return;
+        if (screen.Pointer != _screenPrewarmRef.Pointer) return;
+        try
+        {
+            screen.transform.localPosition = _screenWarmHome;
+        }
+        catch { }
+        _screenWarmMoved = false;
+        _screenPrewarmRef = null;
+        _screenWarmOffFrame = 0;
+        _screenWarmState = 2;
+    }
+
     private static ComplexStashPanel? FindCorpsePrewarmPanel()
     {
         try
@@ -1107,6 +1226,7 @@ internal static class ContainersPoolRuntime
 
             if (_screenKey != screen.Pointer)
             {
+                CancelScreenWarmForOpen(screen);
                 if (_screenKept) FlushKeptScreen(_screenRef, "retrack");
                 RestoreMovedScreenIfNeeded();
                 RestoreItemsPanelIfNeeded();
@@ -1874,9 +1994,10 @@ internal static class ContainersPoolRuntime
         QuestController? questController, AchievementsController? achievementsController, PrestigeController? prestigeController,
         CompoundItem? lootItem, EInventoryTab tab, IEftSession? session, ItemContext? itemContext, bool showAsGridContent)
     {
-        if (!_enabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
+            if (!_enabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
         try
         {
+            CancelScreenWarmForOpen(screen);
             if (!_screenKept) return false;
             if (screen.Pointer != _screenKey || !IsScreenAlive(screen))
             {
@@ -2193,6 +2314,7 @@ internal static class ContainersPoolRuntime
             {
                 // Views were closed by someone else; return them to the pool and let the normal Show rebuild.
                 DetachBeforeClose(panel, "player-pre-rebuild");
+                _deferAllGridViewsOnce = true; // first player build: defer every grid item view to quiet frames
                 return false;
             }
 
@@ -3631,6 +3753,11 @@ internal static class ContainersPoolRuntime
         if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _containersShowDeferArmed) return;
         _containersShowDeferArmed = true;
         EnterLootDeferScope();
+        if (_deferAllGridViewsOnce)
+        {
+            _deferAllGridViewsOnce = false;
+            _lootDeferImmediateLeft = 0; // first player ContainersPanel rebuild: defer all grid item views
+        }
     }
 
     internal static void ExitContainersShowDefer()
@@ -3803,6 +3930,7 @@ internal static class ContainersPoolRuntime
         _equipmentShowDeferArmed = false;
         _parkedRequestFrame = 0;
         _parkedOpenFrame = 0;
+        _deferAllGridViewsOnce = false;
     }
 
     private static bool CreateDeferredItemView(ref DeferredItemView e)

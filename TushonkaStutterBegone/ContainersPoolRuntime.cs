@@ -104,7 +104,8 @@ internal static class ContainersPoolRuntime
     // item views (across all grids) are spread over the following quiet frames.
     private const int DeferredImmediateViewsPerOpen = 4;
     private const int DeferredItemViewMaxQueue = 160;
-    private const double DeferredItemViewBudgetMs = 1.0;
+    private const double DefaultDeferredItemViewBudgetMs = 1.0;
+    private static double _deferredItemViewBudgetMs = DefaultDeferredItemViewBudgetMs;
     private const float DeferredItemViewQuietMs = 12.0f;
 
     private struct DeferredItemView
@@ -243,11 +244,8 @@ internal static class ContainersPoolRuntime
     private static EquipmentTab? _corpseTab;
     private static bool _corpsePrewarmPending;
     private static int _corpsePrewarmNextFrame;
-    // One off-canvas frame with the prewarmed ComplexStashPanel + EquipmentTab clone active so Unity runs
-    // their first OnEnable / canvas rebuild during idle prewarm instead of the first corpse open.
-    private static int _corpseWarmOffFrame;
     // Staged corpse prewarm (one small step per quiet frame): 0 instantiate clone, 1 warm owner lookup,
-    // 2 warm grid text, 3 warm name text, 4 warm AddDisposable, 5 one off-canvas activation frame.
+    // 2 warm grid text, 3 warm name text, 4 warm AddDisposable.
     private static ComplexStashPanel? _corpsePrewarmPanel;
     private static int _corpsePrewarmStep;
     private static int _corpsePrewarmStartFrame;
@@ -277,11 +275,12 @@ internal static class ContainersPoolRuntime
     private static IntPtr _simpleLootPanelKey;
     private static IntPtr _simpleLootItemKey;
 
-    internal static void Initialize(ManualLogSource log, bool enabled, bool prewarmEnabled)
+    internal static void Initialize(ManualLogSource log, bool enabled, bool prewarmEnabled, double deferredBudgetMs = DefaultDeferredItemViewBudgetMs)
     {
         _log = log;
         _enabled = enabled;
         _prewarmEnabled = prewarmEnabled;
+        _deferredItemViewBudgetMs = Math.Clamp(deferredBudgetMs, 0.2, 5.0);
         _prewarmScheduled = false;
         Pool.Clear();
         PrewarmQueues.Clear();
@@ -367,7 +366,6 @@ internal static class ContainersPoolRuntime
         _urgentCloseUntilFrame = 0;
         _corpsePrewarmPending = false;
         _corpsePrewarmNextFrame = 0;
-        _corpseWarmOffFrame = 0;
         _corpsePrewarmPanel = null;
         _corpsePrewarmStep = 0;
         _corpsePrewarmStartFrame = 0;
@@ -466,7 +464,6 @@ internal static class ContainersPoolRuntime
         TickDeferredItemViews();
         TickHudQuickKeep();
         TickCorpsePrewarm();
-        TickCorpseWarm();
         TickGridPrewarm();
         if (!_prewarmEnabled || !_prewarmScheduled) return;
         if (_prewarmDelay > 0)
@@ -1031,26 +1028,15 @@ internal static class ContainersPoolRuntime
                 case 4:
                     try { p.UI?.AddDisposable(new Action(() => { })); }
                     catch (Exception ex) { NoteError("corpse-warm-adddisp", ex); }
-                    break;
-                default:
-                {
-                    // Activation warm needs an active hierarchy so the first OnEnable + canvas rebuild really
-                    // process; wait until the kept raid screen is hidden off-canvas (first inventory close).
-                    if (!_screenMoved && !_screenKept) { _corpsePrewarmNextFrame = frame + 10; return; }
-                    try
-                    {
-                        bool activated = false;
-                        if (p.gameObject != null && !p.gameObject.activeSelf) { p.gameObject.SetActive(true); activated = true; }
-                        var tab = _corpseTab;
-                        if (IsAliveTab(tab) && tab!.gameObject != null && !tab.gameObject.activeSelf) { tab.gameObject.SetActive(true); activated = true; }
-                        if (activated) _corpseWarmOffFrame = frame + 1;
-                    }
-                    catch (Exception ex) { NoteError("corpse-warm-activate", ex); }
+                    LogNote("timing", $"prewarm: corpse step {step} in {(System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F1}ms");
                     _corpsePrewarmPending = false;
                     _corpsePrewarmStep = 0;
-                    LogInfo("prewarm: corpse EquipmentTab clone built and warmed ahead of first corpse open");
+                    LogInfo("prewarm: corpse EquipmentTab clone built ahead of first corpse open");
                     return;
-                }
+                default:
+                    _corpsePrewarmPending = false;
+                    _corpsePrewarmStep = 0;
+                    return;
             }
             double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             LogNote("timing", $"prewarm: corpse step {step} in {ms:F1}ms");
@@ -1062,37 +1048,6 @@ internal static class ContainersPoolRuntime
             NoteError("corpse-prewarm", ex);
             _corpsePrewarmPending = false;
         }
-    }
-
-    private static void TickCorpseWarm()
-    {
-        if (_corpseWarmOffFrame == 0 || Time.frameCount < _corpseWarmOffFrame) return;
-        DeactivateCorpseWarm("frame");
-    }
-
-    /// <summary>Turns the one-frame prewarm activation of the Complex Loot Panel / EquipmentTab clone back
-    /// off (immediately before any ItemsPanel.Show so it can never be visible in an open inventory).</summary>
-    private static void DeactivateCorpseWarm(string reason)
-    {
-        if (_corpseWarmOffFrame == 0) return;
-        _corpseWarmOffFrame = 0;
-        if (_complexPanelShown || _corpseHeld) return; // corpse open took ownership in the meantime
-        try
-        {
-            var tab = _corpseTab;
-            if (IsAliveTab(tab) && tab!.gameObject != null && tab.gameObject.activeSelf)
-                tab.gameObject.SetActive(false);
-        }
-        catch (Exception ex) { NoteError("corpse-warm-tab", ex); }
-        try
-        {
-            var p = _complexPanelRef;
-            if (p != null && p.Pointer != IntPtr.Zero && p.Pointer == _complexPanelKey && p.m_CachedPtr != IntPtr.Zero
-                && p.gameObject != null && p.gameObject.activeSelf)
-                p.gameObject.SetActive(false);
-        }
-        catch (Exception ex) { NoteError("corpse-warm-panel", ex); }
-        LogNote("corpse", $"prewarm: corpse panel/EquipmentTab warmed off-canvas ({reason})");
     }
 
     [System.Diagnostics.Conditional("TSB_PROFILING")]
@@ -2193,8 +2148,6 @@ internal static class ContainersPoolRuntime
     /// </summary>
     internal static void OnItemsPanelOpenRequest(CompoundItem? lootItem, bool inRaid)
     {
-        try { if (_corpseWarmOffFrame != 0) DeactivateCorpseWarm("items-panel-open"); }
-        catch (Exception ex) { NoteError("corpse-warm-cancel", ex); }
         if (!_enabled || !inRaid || !_corpseHeld) return;
         try
         {
@@ -3918,7 +3871,7 @@ internal static class ContainersPoolRuntime
                 try { CreateDeferredSlotIcon(ref e); }
                 catch (Exception ex) { NoteError("deferred-slot-create", ex); }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                if (elapsed >= DeferredItemViewBudgetMs) return;
+                if (elapsed >= _deferredItemViewBudgetMs) return;
             }
             while (DeferredItemViews.Count > 0)
             {
@@ -3928,7 +3881,7 @@ internal static class ContainersPoolRuntime
                 try { CreateDeferredItemView(ref e); }
                 catch (Exception ex) { NoteError("deferred-create", ex); }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                if (elapsed >= DeferredItemViewBudgetMs) return;
+                if (elapsed >= _deferredItemViewBudgetMs) return;
             }
             while (ParkedKills.Count > 0 && Time.frameCount != _parkedRequestFrame && Time.frameCount != _parkedOpenFrame)
             {
@@ -3940,7 +3893,7 @@ internal static class ContainersPoolRuntime
                 }
                 catch (Exception ex) { NoteError("parked-kill", ex); }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                if (elapsed >= DeferredItemViewBudgetMs) return;
+                if (elapsed >= _deferredItemViewBudgetMs) return;
             }
         }
         catch (Exception ex)

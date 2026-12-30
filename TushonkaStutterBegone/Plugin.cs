@@ -1,5 +1,6 @@
 using System.Reflection;
 using BepInEx;
+using BepInEx.Configuration;
 using BepInEx.Unity.IL2CPP;
 using EFT;
 using EFT.Achievements;
@@ -43,6 +44,13 @@ public sealed class Plugin : BasePlugin
             "Prewarm",
             true,
             "Prewarm pooled inventory views (slot views and grid layouts) during idle frames after a raid starts so the first inventory/container/corpse open is smoother. Requires restarting the game.");
+        var deferredBudgetCfg = Config.Bind(
+            "General",
+            "DeferredBudgetMs",
+            1.0f,
+            new ConfigDescription(
+                "Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame in raid loot/corpse/container opens (clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
+                new AcceptableValueRange<float>(0.2f, 5.0f)));
 #if TSB_PROFILING
         var profilingCfg = Config.Bind(
             "Profiling",
@@ -54,7 +62,7 @@ public sealed class Plugin : BasePlugin
 #if TSB_PROFILING
         ContainersPoolRuntime.SetProfilingActive(profilingOn);
 #endif
-        ContainersPoolRuntime.Initialize(Log, enabledCfg.Value, prewarmCfg.Value);
+        ContainersPoolRuntime.Initialize(Log, enabledCfg.Value, prewarmCfg.Value, deferredBudgetCfg.Value);
         HudKeepAliveRuntime.Initialize(enabledCfg.Value);
 
         // Event hooks (recorded into events-*.jsonl by ProfilerRuntime in development builds; in release
@@ -288,7 +296,7 @@ public sealed class Plugin : BasePlugin
         {
             Log.LogInfo($"{PluginName} {PluginVersion} loaded (profiling disabled via config).");
         }
-        Log.LogInfo($"fix Enabled -> {(enabledCfg.Value ? "enabled" : "disabled")}; Prewarm -> {(prewarmCfg.Value ? "enabled" : "disabled")}; Profiling -> {(profilingOn ? "enabled" : "disabled")}");
+        Log.LogInfo($"fix Enabled -> {(enabledCfg.Value ? "enabled" : "disabled")}; Prewarm -> {(prewarmCfg.Value ? "enabled" : "disabled")}; DeferredBudgetMs -> {deferredBudgetCfg.Value:F2}; Profiling -> {(profilingOn ? "enabled" : "disabled")}");
         foreach (var status in statuses)
         {
             if (status.Value == "ok")

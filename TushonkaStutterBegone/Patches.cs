@@ -8,6 +8,7 @@ using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.UI.Health;
 using EFT.UI.Insurance;
+using EFT.UI.Quests;
 using EFT.UI.Screens;
 using UnityEngine;
 
@@ -271,6 +272,18 @@ internal static class Patches
     {
         try { return !ContainersPoolRuntime.TrySkipPlayerEquipmentHide(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("equipment-hide", ex); return true; }
+    }
+
+    internal static bool QuestWarningShowPrefix(MainQuestUnreadWarning __instance)
+    {
+        try { return !ContainersPoolRuntime.TrySkipPrebuiltQuestWarningShow(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("quest-warning-show", ex); return true; }
+    }
+
+    internal static bool QuestWarningClosePrefix(MainQuestUnreadWarning __instance)
+    {
+        try { return !ContainersPoolRuntime.TryKeepPrebuiltQuestWarningOnClose(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("quest-warning-close", ex); return true; }
     }
 
     internal static bool UiElementClosePrefix(UIElement __instance)

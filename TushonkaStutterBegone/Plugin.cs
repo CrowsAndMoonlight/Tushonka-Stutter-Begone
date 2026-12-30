@@ -12,6 +12,7 @@ using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.UI.Health;
 using EFT.UI.Insurance;
+using EFT.UI.Quests;
 using EFT.UI.Screens;
 using HarmonyLib;
 using UnityEngine;
@@ -258,6 +259,16 @@ public sealed class Plugin : BasePlugin
             AccessTools.Method(typeof(InventoryScreenHealthPanel), "Show"),
             prefix: nameof(Patches.HealthPanelShowPrefix),
             postfix: nameof(Patches.HealthPanelShowPostfix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "MainQuestUnreadWarning.Show",
+            AccessTools.Method(typeof(MainQuestUnreadWarning), "Show"),
+            prefix: nameof(Patches.QuestWarningShowPrefix),
+            useDefaultFinalizer: false);
+
+        TryPatch(harmony, statuses, "MainQuestUnreadWarning.Close",
+            AccessTools.Method(typeof(MainQuestUnreadWarning), "Close"),
+            prefix: nameof(Patches.QuestWarningClosePrefix),
             useDefaultFinalizer: false);
 
         var getActiveSelfTarget = typeof(GameObject).GetMethod("get_activeSelf", Type.EmptyTypes);

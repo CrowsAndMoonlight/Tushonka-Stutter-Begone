@@ -10,6 +10,7 @@ using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.UI.Health;
 using EFT.UI.Insurance;
+using EFT.UI.Quests;
 using EFT.UI.Screens;
 using UnityEngine;
 using UnityEngine.UI;
@@ -276,6 +277,13 @@ internal static class ContainersPoolRuntime
     private static bool _playerPrebuildPanelsReady;
     private static bool _playerPrebuildInterrupted;
     private static IntPtr _prebuildEquipmentCtxKey;
+    // MainQuestUnreadWarning is shown by InventoryScreen.ShowWithTab on every full screen Show and its
+    // first Show costs ~8 ms (enumerating quests/notes/read data + handlers). Prebuild it during deploy
+    // off-canvas and keep it alive/skip its Show on the raid screen.
+    private static int _prebuildWarningState; // 0 not done, 1 built & kept alive, 2 skipped/failed
+    private static int _prebuildWarningRetries;
+    private static MainQuestUnreadWarning? _prebuiltQuestWarning;
+    private static IntPtr _prebuiltQuestWarningKey;
     // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
     // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
     private static bool _complexPanelMoved;
@@ -414,6 +422,10 @@ internal static class ContainersPoolRuntime
         _playerPrebuildPanelsReady = false;
         _playerPrebuildInterrupted = false;
         _prebuildEquipmentCtxKey = IntPtr.Zero;
+        _prebuildWarningState = 0;
+        _prebuildWarningRetries = 0;
+        _prebuiltQuestWarning = null;
+        _prebuiltQuestWarningKey = IntPtr.Zero;
         _worldRef = null;
         _gridPrewarmPending = false;
         _gridPrewarmDelay = 0;
@@ -1067,6 +1079,84 @@ internal static class ContainersPoolRuntime
             try { var t = _playerPrebuildTask; completed = t == null || t.IsCompleted; }
             catch { completed = true; }
             if (completed) FinishPlayerPrebuild();
+            return;
+        }
+        if (_playerPrebuildState == 3 && _playerPrebuildPanelsReady && !_playerPrebuildInterrupted && _prebuildWarningState == 0)
+            TickQuestWarningPrebuild();
+    }
+
+    private static void TickQuestWarningPrebuild()
+    {
+        if (!_prewarmEnabled || _worldRef == null) return;
+        if (_screenWarmState != 1 || _screenPrewarmRef == null || !IsScreenAlive(_screenPrewarmRef)) return;
+        if (_screenKey != IntPtr.Zero || _lastPlainItemsFrame != int.MinValue) { _prebuildWarningState = 2; return; }
+        if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+        if (PendingClose.Count > 0 || DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0 || ParkedKills.Count > 0) return;
+        if (Time.frameCount <= _urgentCloseUntilFrame) return;
+        try
+        {
+            var screen = _screenPrewarmRef;
+            MainQuestUnreadWarning? w = null;
+            try { w = screen._unreadQuestWarning; } catch { }
+            var player = _worldRef.MainPlayer;
+            QuestController? quests = null;
+            try { if (player != null) quests = player.QuestController; } catch { }
+            if (w == null || w.Pointer == IntPtr.Zero || w.m_CachedPtr == IntPtr.Zero || quests == null || quests.Pointer == IntPtr.Zero)
+            {
+                _prebuildWarningRetries++;
+                if (_prebuildWarningRetries > 300)
+                {
+                    _prebuildWarningState = 2;
+                    LogOnce("prebuild-warn-skip", "prebuild: quest warning unavailable; leaving to first open");
+                }
+                return;
+            }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            w.Show(quests, MainQuestUnreadWarning.EUnreadWarningType.All, null!, "0");
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            _prebuiltQuestWarning = w;
+            _prebuiltQuestWarningKey = w.Pointer;
+            _prebuildWarningState = 1;
+            LogNote("timing", $"prebuild: MainQuestUnreadWarning.Show in {ms:F1}ms");
+        }
+        catch (Exception ex)
+        {
+            NoteError("prebuild-warning", ex);
+            _prebuildWarningState = 2;
+        }
+    }
+
+    internal static bool TrySkipPrebuiltQuestWarningShow(MainQuestUnreadWarning? warning)
+    {
+        if (!_enabled || _prebuildWarningState != 1 || warning == null || warning.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (warning.Pointer != _prebuiltQuestWarningKey) return false;
+            if (!IsTrackedRaidScreenAlive()) return false;
+            LogOnce("prebuild-warning-show-skip", "prebuild: MainQuestUnreadWarning.Show skipped (prebuilt during deploy)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("prebuild-warning-skip", ex);
+            return false;
+        }
+    }
+
+    internal static bool TryKeepPrebuiltQuestWarningOnClose(MainQuestUnreadWarning? warning)
+    {
+        if (!_enabled || _prebuildWarningState != 1 || warning == null || warning.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            if (warning.Pointer != _prebuiltQuestWarningKey) return false;
+            if (IsRaidClosing || !IsTrackedRaidScreenAlive()) return false;
+            LogOnce("prebuild-warning-close-skip", "prebuild: MainQuestUnreadWarning.Close skipped (kept prebuilt)");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("prebuild-warning-close", ex);
+            return false;
         }
     }
 

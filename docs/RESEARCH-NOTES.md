@@ -516,7 +516,7 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   = 69.4 ms (`TabGroup.SelectTabInternal` 61.7 + `Tasks Panel` SetActive 9.8 ms); first-time raid end/loading
   frames in the second run (`FixedUpdate.ScriptRunBehaviourFixedUpdate` 188.6 ms, `WaitForLastPresentation`
   37 ms, `UIElementsRenderBatchModeOffscreen` 42.1 ms).
-- LiveGearPreview compatibility test and final release rebuild/re-audit follow.
+- Final clean release rebuild/re-audit follows after Step 3.
 
 ### HealthyInventory compatibility (Step 3)
 - HealthyInventory 2.1.1 (`com.mybutthasarash.healthyinventory`, SPT 5.0 port, upstream
@@ -598,6 +598,114 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
 - Benign HealthyInventory log warning `The health column's parent is not active; the health panel may
   show incomplete.` appears on combined opens before HealthyInventory activates its column; the layout
   is correct in game (verified), not a TSB error.
+- Final clean release rebuild/re-audit follows after Step 3.
+
+### LiveGearPreview compatibility (Step 3)
+- LiveGearPreview 1.5.0 SPT 5.0 IL2CPP build (`com.mio.spt.livegearpreview`, upstream
+  `SakurabaMio/SPT-LiveGearPreview` tag `v1.5.0-spt5` / commit `d92babf`; release DLL 110,592 bytes,
+  SHA256 `DD1768A0B70D1F29075C0CA6FC9D1F0565AD5AED39BC222C4F277BB906D9B5CE`). Patches:
+  `InventoryScreen.Awake` (template capture), `InventoryScreen.Close` (preview suspend/cleanup),
+  `ScavengerInventoryScreen.Close`, `EquipmentTab.Show` (prefix RestoreSlots + postfix ShowGearModel),
+  `EquipmentTab.Hide` (HideView), `GameWorld.Dispose` (raid cleanup), plus slot/grid-item rotation
+  hooks (`SlotView.SetupItemView`, `SlotView.ScaleItem`, `SlotView.SetSlotBackImage`,
+  `GridItemView.OnRefreshItem`, `ItemView.set_ItemRotation`). Defaults: enabled, Perimeter
+  (Horizontal) layout, Show in Menu/Raid/Scav true, CacheInRaid true.
+- Conflict 1 - deploy prebuild built a menu-mode preview: TSB's off-canvas prebuild calls
+  `ItemsPanel.UpdateEquipment` -> `EquipmentTab.Show` original while the raid screen has no
+  `ScreenController` yet. LiveGearPreview's `EquipmentTab.Show` postfix therefore computes
+  `inRaid = invScreen.ScreenController?.InRaid ?? false` = false and calls `Plugin.ShowGearModel(...,
+  inRaid: false, ...)`, creating a menu-mode preview off-canvas. At the real first open its postfix
+  runs again with `inRaid=true`, so `ShowForGear` sees `_loadedInRaid` mismatch (`sameContext` false)
+  and reloads the model in raid mode. First shim attempt patched LiveGearPreview's small
+  `Patches.OnEquipmentTabShow(EquipmentTab)` with a prefix; the prefix log never fired on either
+  test build (the postfix is invoked through Harmony's EquipmentTab.Show wrapper/delegate and the
+  prefix was bypassed), while LiveGearPreview's own postfix still activated
+  `LiveGearPreviewContainer` during prebuild. Fix (`LiveGearPreviewCompat.cs`): Harmony prefix on
+  the large non-inlined `LiveGearPreview.GearModelController.ShowForGear(ItemsPanel, EquipmentTab,
+  ref bool inRaid, bool isScavScreen)`. When `ContainersPoolRuntime.GetLiveGearPreviewPrebuildPanel(tab)`
+  reports the player tab is being shown by TSB's prebuild (`_prebuildActive && _playerPrebuildState == 2`,
+  pointer matches `_playerEquipmentTabKey`, `_itemsPanelRef` alive) and `!inRaid && !isScavScreen`,
+  the prefix sets `inRaid = true` (scav transfer unaffected). Verified log line:
+  `compat: LiveGearPreview prebuild ShowForGear forced inRaid=true (raid-mode preview, avoids
+  first-open reload)`.
+- Conflict 2 - fast-show open left the preview suspended: TSB's kept close skips
+  `InventoryScreen.Close`, but Harmony still runs LiveGearPreview's close postfix, which calls
+  `CleanupForItemsPanel` -> `SuspendForClose` (CacheInRaid true, default) or `Cleanup` -> `HideView`
+  (preview camera disabled, container inactive, vanilla silhouette restored, equipment events
+  unsubscribed). That cleanup is desirable while closed. However the next TSB fast-show open skips
+  `InventoryScreen.Show(full)`/`EquipmentTab.Show`, so LiveGearPreview's `OnEquipmentTabShow` postfix
+  never runs and the preview stayed hidden. Fix: after a successful fast-show re-activation,
+  `TryFastShowScreen` calls `LiveGearPreviewCompat.OnFastShow(_itemsPanelRef, _playerEquipmentTabRef)`,
+  which invokes `LiveGearPreview.Plugin.ShowGearModel(panel, tab, inRaid: true, isScavScreen: false)`
+  via reflection (mirroring LiveGearPreview's postfix; LiveGearPreview itself applies its
+  Enabled/ShowInRaid/profile/cached-model checks). Verified log:
+  `compat: LiveGearPreview preview re-shown after TSB fast-show (ShowGearModel invoked)`;
+  `GameObject.SetActive[LiveGearPreviewContainer, True]` ~1.13-1.17 ms on each fast reopen.
+- Gear <-> Health tab switches needed no shim: TSB skips `EquipmentTab.Hide` (moves the tab
+  off-canvas) and `EquipmentTab.Show` (re-activates it), but LiveGearPreview's postfixes still run.
+  Its `OnEquipmentTabHide` postfix calls `HideView` (preview hidden on Health), and its
+  `OnEquipmentTabShow` postfix calls `ShowGearModel` with `inRaid=true` when returning to Gear
+  (cached `sameContext` path); logs showed `LiveGearPreviewContainer` re-activation (~1.14 ms and
+  0.36 ms) on both Gear returns. Corpse/loot panels remain untouched because LiveGearPreview ignores
+  non-player EquipmentTabs.
+- Fallback: unknown LiveGearPreview version or missing `ShowForGear`/`ShowGearModel` /
+  patch exception -> `NoScreenKeep = true`, `NoPrebuild = true`: TSB disables kept-close/fast-show
+  (`NoteCloseAction`, `TryKeepScreenOnClose`, `TryFastShowScreen`) and skips the off-canvas player
+  prebuild (`TryStartPlayerPrebuild` sets state 4), so LiveGearPreview sees vanilla Show/Close.
+  All three compat shims (`DynamicMapsCompat`, `HealthyInventoryCompat`, `LiveGearPreviewCompat`)
+  are applied on the first runtime `Tick()` as well as `OnWorldStarted`.
+- Verified in three profiling sessions with LiveGearPreview 1.5.0 and HealthyInventory 2.1.1
+  installed (DynamicMaps absent; all fix hooks `ok`; no TSB/HealthyInventory/LiveGearPreview errors,
+  only standard EFT `FirearmsAnimator.SetBoltCatch` NREs at raid end):
+  - Session 1 (build 51CDF2B1, old `OnEquipmentTabShow` prefix inactive): 4 open/close cycles,
+    preview visible with perimeter slots, dragging weapons to another slot updated the preview, no
+    user-reported issues. Deploy prebuild window 29.9 ms (+20.5), fast opens 12.0-16.0 ms
+    (+4.9-8.4), closes 11.0-11.7 ms (+2.6-3.8). Log showed no prebuild shim line.
+  - Session 2 (build 51CDF2B1): two Gear -> Health -> Gear round trips; HealthyInventory logged
+    combined off / Health vanilla / Gear combined each time, LiveGearPreview container re-activated
+    1.14 ms and 0.36 ms; user confirmed both preview and right health column returned. Deploy
+    prebuild 83.4 ms (+74.3), fast open 12.5 ms (+4.9), tab-switch windows 11.1-17.2 ms
+    (+2.6-8.6), closes 11.0-13.1 ms (+2.2-4.2).
+  - Session 3 (build C8CBDEB2 with `ShowForGear` prefix): prebuild shim log fired at f=2812
+    (`ShowForGear` during deploy, sync `UpdateEquipment` 47.5 ms). Open/close cycles plus
+    Gear <-> Health <-> Gear round trips; user reported no behavioral issues, preview drag/move
+    worked, all UI restored, but the first inventory open felt harder than without LiveGearPreview
+    while all subsequent reopens were smooth.
+- Known issue - LiveGearPreview first-open / preview bring-up stutter (session 3,
+  `events-20261230-200128-195.jsonl`, 27 inventory events, baseline ~8.7-9.2 ms; deltas =
+  worstFrameMs - baselineFrameMs):
+  - Deploy prebuild (event f=2812): `ItemsPanel.UpdateEquipment` call 45.921 ms (TSB log: sync
+    47.5 ms, UpdateEquipment finished in 96 ms), worst window 85.396 ms at f=2813 (baseline 9.197,
+    delta +76.20; stages `ScriptRunBehaviourUpdate` 53.24 + `ScriptRunDelayedTasks` 20.32 +
+    `ScriptRunBehaviourLateUpdate` 5.74 + `FinishFrameRendering` 3.49); follow-up frames 13.9,
+    13.9, 5.9, 15.9 ms and f=2825 29.85 ms (`ScriptRunDelayedTasks` 21.17). Without LiveGearPreview
+    (HealthyInventory-only session) the deploy prebuild window was 46.285 ms (+37.33). The same
+    ~83-85 ms prebuild occurred with the old build (83.36 / +74.27), so the `ShowForGear` prefix is
+    not the cause: LiveGearPreview's first `ShowForGear` preview creation adds ~36 ms of sync work
+    to the one-time deploy prebuild frame.
+  - Async preview-loading stalls before the first open: f=3129 wall 47.297 ms (stages:
+    `FinishFrameRendering` 5.29, other listed stages <1 ms, main work low -> GPU/presentation
+    stall) and f=3196 wall 51.227 ms / mainMs 46.56 (`FinishFrameRendering` 5.53 +
+    `ScriptRunBehaviourUpdate` 5.08, remaining main-thread time unattributed). Both occur 5-6 s
+    after deploy prebuild and ~0.6-1.7 s before the first open; no TSB hook or timing activity in
+    those frames. Consistent with LiveGearPreview's async `PlayerModelView.Show`/weapon bundle
+    creation and first 3D render/RenderTexture upload completing off-canvas.
+  - First open window (event f=3235): `InventoryScreen.Show(controller)` 23.843 vs 8.729 (+15.11);
+    `ItemsPanel.Show` worst 34.054 vs 8.732 (+25.32) - frame 3236 `ScriptRunDelayedTasks` 24.13 ms
+    (EFT async continuation), frame 3237 `ScriptRunBehaviourLateUpdate` 11.30 ms; HealthyInventory
+    `TabGroup.SelectTabInternal` 20.89 ms (one-time combined column build). This window is
+    comparable to HealthyInventory-only (37.613 ms / +29.86) and the old build (35.949 / +27.56);
+    the event window itself is not larger with the prebuild fix. The perceived harder first-open
+    stutter matches the combination of the one-time deploy prebuild (85 ms, including LiveGearPreview
+    preview creation), the two ~47-51 ms preview-loading GPU stalls just before opening, and the
+    preview's first on-screen display, on top of HealthyInventory's column build.
+  - Subsequent opens are smooth: fast reopens `InventoryScreen.Show(controller)` 11.25-12.65 ms
+    (+4.01-5.29, including ~1.1 ms `LiveGearPreviewContainer` reactivation), tab-switch
+    `ItemsPanel.Show` windows 10.88-16.13 ms (+2.71-7.70), plain closes 10.05-11.75 ms
+    (+1.89-3.29; first close 16.274 / +7.10).
+  - A clean fix needs LiveGearPreview-side staged/deferred preview loading or a first-render
+    warm-up; suppressing LiveGearPreview during TSB prebuild would move its preview creation onto
+    the first open and make that open worse. Accepted as a known issue for 1.9.0.
 
 ## Useful tools (outside repo, in temp)
 

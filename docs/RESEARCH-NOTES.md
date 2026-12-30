@@ -516,7 +516,7 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   = 69.4 ms (`TabGroup.SelectTabInternal` 61.7 + `Tasks Panel` SetActive 9.8 ms); first-time raid end/loading
   frames in the second run (`FixedUpdate.ScriptRunBehaviourFixedUpdate` 188.6 ms, `WaitForLastPresentation`
   37 ms, `UIElementsRenderBatchModeOffscreen` 42.1 ms).
-- Final clean release rebuild/re-audit follows after Step 3.
+- Final clean release rebuild/re-audit completed after Step 3 (see `Final release rebuild and audit`).
 
 ### HealthyInventory compatibility (Step 3)
 - HealthyInventory 2.1.1 (`com.mybutthasarash.healthyinventory`, SPT 5.0 port, upstream
@@ -598,7 +598,7 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
 - Benign HealthyInventory log warning `The health column's parent is not active; the health panel may
   show incomplete.` appears on combined opens before HealthyInventory activates its column; the layout
   is correct in game (verified), not a TSB error.
-- Final clean release rebuild/re-audit follows after Step 3.
+- Final clean release rebuild/re-audit completed after Step 3 (see `Final release rebuild and audit`).
 
 ### LiveGearPreview compatibility (Step 3)
 - LiveGearPreview 1.5.0 SPT 5.0 IL2CPP build (`com.mio.spt.livegearpreview`, upstream
@@ -706,6 +706,45 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   - A clean fix needs LiveGearPreview-side staged/deferred preview loading or a first-render
     warm-up; suppressing LiveGearPreview during TSB prebuild would move its preview creation onto
     the first open and make that open worse. Accepted as a known issue for 1.9.0.
+
+### Final release rebuild and audit (1.9.0, after Step 3)
+- Clean rebuild: removed `build-release`, ran `dotnet build TushonkaStutterBegone.csproj -c Release`
+  (`net10.0`, deterministic, no `Profiling`): **0 warnings, 0 errors**, final artifact
+  `TushonkaStutterBegone.dll` **98,816 bytes**, SHA256
+  `33FC977F0C7B6BBE9AC47D0395391314EAE761D1A37DC1AC79135AC8D579CE50` (same hash as the pre-docs
+  build, reproducible).
+- Full release decompilation (`ilspycmd -p`, `release-final-decomp`) contains only:
+  `Plugin`, `ModRuntime`, `Patches`, `ContainersPoolRuntime`, `DynamicMapsCompat`,
+  `HealthyInventoryCompat`, `LiveGearPreviewCompat`, `HudKeepAliveRuntime` (+ assembly info).
+  Profiling types `ProfilerRuntime`, `EventLogWriter`, `Models`, `Diag` and all profiler/event
+  types are absent; no `Console.`/`Debug.`/`File.`/`FileStream`/`StreamWriter` calls.
+- Logging: exactly one release log call, `Plugin` `log.LogInfo("Tushonka-Stutter-Begone 1.9.0
+  loaded.")`; `ModRuntime.Update` calls only `ContainersPoolRuntime.Tick()`. The 5
+  `[Conditional("TSB_PROFILING")]` helpers (`NoteFirstOpenContext`, `NoteError`, `LogNote`,
+  `LogInfo`, `LogOnce`) have zero call sites in the release (compiler removed all compat/debug log
+  calls and string arguments); `NoteFirstOpenContext`/`NoteError`/`Log*` bodies are empty/no-op and
+  unreachable. Decompiled text and raw UTF-16 string scan both have 0 hits for `events-`,
+  `frame_stutter`, `timing:`, `keep-alive`, `prebuild:`, `prewarm`, `compat:`, `profile_status`,
+  `jsonl`, `TSB_PROFILING`, `Profiling`, `ProfilerRuntime`, `EventLogWriter`, `Diag`.
+- Stopwatch references are only functional budget timing (deferral/urgent-close budget loops in
+  `ContainersPoolRuntime`), 10 references total.
+- Config: exactly 3 binds, `General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs`; no
+  `Profiling` section.
+- Metadata: `AssemblyVersion`/`AssemblyFileVersion` `1.9.0.0`, `AssemblyInformationalVersion`
+  `1.9.0`, Product `Tushonka-Stutter-Begone`, Company `CrowsAndMoonlight`, Description, Copyright
+  MIT, `AssemblyMetadata` RepositoryUrl/SourceCode
+  `https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone`, License `MIT`.
+- Compat additions are reflection/strings only (no compile-time references to DynamicMaps,
+  HealthyInventory or LiveGearPreview): functional strings kept for
+  `DynamicMaps.UI.Components.MapPeekComponent.Update`, `HealthyInventory.HealthColumn.Refresh`/`.End`,
+  `HealthyInventory.InPlaceHealth.Untrack`, `HealthyInventory.Plugin.Enabled`,
+  `LiveGearPreview.GearModelController.ShowForGear`, `LiveGearPreview.Plugin.ShowGearModel`, and
+  Harmony ids `com.crowsandmoonlight.tushonkastutterbegone.{dynamicmaps,healthyinventory,livegearpreview}`.
+  All targets are concrete non-generic methods; no generic methods and no async `MoveNext` methods
+  are patched.
+- Final verification: deployed to `C:\SPT\BepInEx\Plugins\Tushonka-Stutter-Begone\TushonkaStutterBegone.dll`
+  for the user's final in-game smoke test with HealthyInventory + LiveGearPreview installed; release
+  verification results appended after the run.
 
 ## Useful tools (outside repo, in temp)
 

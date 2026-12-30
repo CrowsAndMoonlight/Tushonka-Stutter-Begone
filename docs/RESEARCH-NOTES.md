@@ -707,13 +707,80 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
     warm-up; suppressing LiveGearPreview during TSB prebuild would move its preview creation onto
     the first open and make that open worse. Accepted as a known issue for 1.9.0.
 
-### Final release rebuild and audit (1.9.0, after Step 3)
+### Post-Step-3 bug fixes (release smoke test findings)
+- Magazine load/unload failed after TSB kept close - `Next process is locked.`
+  - Release smoke test (all three compat mods installed: DynamicMaps 1.4.1, HealthyInventory
+    2.1.1, LiveGearPreview 1.5.0) reported being unable to fill a magazine after several inventory
+    opens/closes. Profiling reproduction: sixth open -> right-click magazine -> Unload -> red toast
+    `Next process is locked.`; TSB itself logged no exception, and the game log showed repeated
+    `Perform LOAD/UNLOAD with speed (...)` lines from the failed attempts (`LoadMagazine.MoveNext` /
+    `UnloadMagazine.MoveNext` print that line before calling `WaitForProcess()`).
+  - Root cause: `PlayerInventoryController._nextProcessLocked` (field offset 0x188). The constructor
+    sets it `true`; `InventoryScreen.Show(full)` writes it `false` (x64 at 0x18158D968:
+    `mov [r8+188h], r15b`, guarded by controller is `PlayerInventoryController`); vanilla
+    `InventoryScreen.Close()` writes it `true` (x64 at 0x1815917FB: `mov byte [rdx+188h], 1`).
+    TSB's kept close correctly mirrored Close's `SetNextProcessLocked(true)`, but the fast-show open
+    skips `Show(full)` and did not mirror the `false` write. `LoadMagazine`/`UnloadMagazine` call
+    `WaitForProcess()`, which returns `FailedResult("Next process is locked.")` whenever
+    `_nextProcessLocked != 0`; so every magazine load/unload after a kept close + fast reopen failed
+    until a full `Show(full)` (or a reopen path that ran it) cleared the flag. Other drag/drop
+    interactions do not use `WaitForProcess`, which is why only magazines were affected.
+  - Fix (commit `ccaa417`): `TryFastShowScreen` eligible branch now calls
+    `((PlayerInventoryController)inventoryController).SetNextProcessLocked(false)` alongside the
+    other Show(full) ref copies; profiling logs once
+    `keep-alive: PlayerInventoryController.SetNextProcessLocked(false) mirrored on fast-show`.
+  - Verified in profiling raid: log line fired; user confirmed right-click magazine Unload and
+    loading ammo (drag loose ammo onto magazine / right-click load) work after fast-show and after
+    Gear -> Health -> Gear, with no `Next process is locked.` toast; later full-match run also clean.
+- Searchable container first search occasionally showed only one item until reopened
+  - User report after the magazine fix: opened a container, search completed, only one of two items
+    was visible; exiting and reopening the container showed both normally.
+  - Reproduction log (`events-20261230-202926-702.jsonl`): first searchable container was a
+    `Wooden crate` / `lc_crate_weapon_wood` (template `578f87ad245977356274f2cc`, opened f=17002).
+    Search completed at f=17247; `GridView.CreateItemView` took 1.03 ms for the first item, then
+    Il2CppInterop logged an exception during the loop:
+    `System.InvalidOperationException: Collection was modified; enumeration operation may not execute.`
+    at `System.Collections.Generic.List<Item>.Enumerator.MoveNext()` -> `EFT.UI.DragAndDrop.GridView.PrepareItems()`.
+    `PrepareItems` (x64 at 0x183B5A0) loads `Grid.ItemCollection.ItemsList` (+0x18), enumerates it,
+    filters/search-checks each item, then calls
+    `GridView.CreateItemView(item, GridItemCollection.GetLocation(item), _itemUiContext, null)`.
+    The exception aborted the loop after the first item's view existed, leaving the second item
+    without a view until reopening ran `PrepareItems` again (search already finished) and created both.
+    TSB's deferral scope was not active (no `defer:` log), TSB hooks were not in the stack, and no
+    TSB error was logged.
+  - Follow-up profiling runs with diagnostics (`prepare-enter`, `prepare-mutation`, `prepare-exception`,
+    plus hooks on `Grid.PlaceItem`/`RemoveItem`/`RemoveAll`/`AddInternal`/`RemoveInternal` and
+    `GridItemCollection.Add`/`Remove`): next run opened a Jacket first (1 item) and later containers
+    with 1/2/3 items - all clean; a wooden-crate-only run had counts 1, 1, 3 - all clean; full-match
+    run had 91 `PrepareItems` entries with counts 1-4 - all clean. The only `prepare-mutation` lines
+    were `Grid.RemoveInternal(sim=True)` simulations during `PrepareItems` (simulation checks, no
+    ItemsList mutation, benign). The mutator that caused the original `Collection was modified` was
+    never captured; it is a rare/intermittent EFT/SPT-side condition.
+  - Defensive fix (commit `ccaa417`): a Harmony finalizer on the concrete `GridView.PrepareItems`
+    (`Patches.PrepareItemsFinalizer`, registered in `Plugin.Load` as `GridView.PrepareItems repair`)
+    calls `ContainersPoolRuntime.TryRepairPrepareItemsAfterException` when `__exception` is an
+    `InvalidOperationException`, the tracked raid screen is alive, and a raid loot grid is active
+    (`_simpleLootShown || _complexPanelShown || _lootShown || _corpseHeld`). It snapshots
+    `gv.Grid.ItemCollection.ItemsList`, finds items whose id is missing from `gv.ItemViews`, and
+    queues them in TSB's existing `DeferredItemViews` with `ItemUiContext = gv._itemUiContext` and
+    `ItemOwner = null` (the same arguments PrepareItems passes) so `TickDeferredItemViews` creates
+    the missing views on following quiet frames without reopening the container. The finalizer then
+    returns `null` to suppress that exception; non-`InvalidOperationException` exceptions and
+    non-loot/untracked grids are returned unchanged and propagate. Profiling logs
+    `prepare-repair f=... grid=... queued=N ex=...` if the recovery ever triggers.
+  - Verified in a full-match profiling run (build `A4CBD962...`, 177,152 bytes): all 115 hooks `ok`
+    including `GridView.PrepareItems repair`; magazine unlock log fired; `prepare-enter` counts 1-4
+    across all opened containers; no `GridView.PrepareItems` exception, no `prepare-repair` needed,
+    no TSB/HI/LGP/DynamicMaps errors; user reported no issues whatsoever. The repair path stayed
+    dormant on the normal path; failure-path recovery is statically audited but was not re-triggered
+    in game before release.
+
+### Final release rebuild and audit (1.9.0, after post-Step-3 fixes)
 - Clean rebuild: removed `build-release`, ran `dotnet build TushonkaStutterBegone.csproj -c Release`
   (`net10.0`, deterministic, no `Profiling`): **0 warnings, 0 errors**, final artifact
-  `TushonkaStutterBegone.dll` **98,816 bytes**, SHA256
-  `33FC977F0C7B6BBE9AC47D0395391314EAE761D1A37DC1AC79135AC8D579CE50` (same hash as the pre-docs
-  build, reproducible).
-- Full release decompilation (`ilspycmd -p`, `release-final-decomp`) contains only:
+  `TushonkaStutterBegone.dll` **100,352 bytes**, SHA256
+  `F7497B5E9BC7E7458169ACD6B6209FA3D78F3892A9873DB2D34AEC86495FA158`.
+- Full release decompilation (`ilspycmd -p`, `release-final2-decomp`) contains only:
   `Plugin`, `ModRuntime`, `Patches`, `ContainersPoolRuntime`, `DynamicMapsCompat`,
   `HealthyInventoryCompat`, `LiveGearPreviewCompat`, `HudKeepAliveRuntime` (+ assembly info).
   Profiling types `ProfilerRuntime`, `EventLogWriter`, `Models`, `Diag` and all profiler/event
@@ -724,27 +791,29 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   `LogInfo`, `LogOnce`) have zero call sites in the release (compiler removed all compat/debug log
   calls and string arguments); `NoteFirstOpenContext`/`NoteError`/`Log*` bodies are empty/no-op and
   unreachable. Decompiled text and raw UTF-16 string scan both have 0 hits for `events-`,
-  `frame_stutter`, `timing:`, `keep-alive`, `prebuild:`, `prewarm`, `compat:`, `profile_status`,
-  `jsonl`, `TSB_PROFILING`, `Profiling`, `ProfilerRuntime`, `EventLogWriter`, `Diag`.
+  `frame_stutter`, `timing:`, `keep-alive`, `prebuild:`, `compat:`, `profile_status`, `jsonl`,
+  `TSB_PROFILING`, `Profiling`, `ProfilerRuntime`, `EventLogWriter`, `Diag`, `prepare-repair`,
+  `prepare-mutation`, `prepare-enter` (the only `prewarm` hits are functional identifiers/config
+  key; no logging strings).
 - Stopwatch references are only functional budget timing (deferral/urgent-close budget loops in
-  `ContainersPoolRuntime`), 10 references total.
+  `ContainersPoolRuntime`), 10 lines / 16 mentions, all in those budget loops.
 - Config: exactly 3 binds, `General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs`; no
   `Profiling` section.
 - Metadata: `AssemblyVersion`/`AssemblyFileVersion` `1.9.0.0`, `AssemblyInformationalVersion`
   `1.9.0`, Product `Tushonka-Stutter-Begone`, Company `CrowsAndMoonlight`, Description, Copyright
   MIT, `AssemblyMetadata` RepositoryUrl/SourceCode
   `https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone`, License `MIT`.
-- Compat additions are reflection/strings only (no compile-time references to DynamicMaps,
+- Compat/fix additions are reflection/strings only (no compile-time references to DynamicMaps,
   HealthyInventory or LiveGearPreview): functional strings kept for
   `DynamicMaps.UI.Components.MapPeekComponent.Update`, `HealthyInventory.HealthColumn.Refresh`/`.End`,
   `HealthyInventory.InPlaceHealth.Untrack`, `HealthyInventory.Plugin.Enabled`,
   `LiveGearPreview.GearModelController.ShowForGear`, `LiveGearPreview.Plugin.ShowGearModel`, and
   Harmony ids `com.crowsandmoonlight.tushonkastutterbegone.{dynamicmaps,healthyinventory,livegearpreview}`.
-  All targets are concrete non-generic methods; no generic methods and no async `MoveNext` methods
-  are patched.
+  Functional finalizer `PrepareItemsFinalizer` and `SetNextProcessLocked(false)` fast-show mirror are
+  present in release; all hook targets remain concrete non-generic methods, no generic methods and
+  no async `MoveNext` methods are patched.
 - Final verification: deployed to `C:\SPT\BepInEx\Plugins\Tushonka-Stutter-Begone\TushonkaStutterBegone.dll`
-  for the user's final in-game smoke test with HealthyInventory + LiveGearPreview installed; release
-  verification results appended after the run.
+  for the user's final in-game smoke test; release verification results appended after the run.
 
 ## Useful tools (outside repo, in temp)
 

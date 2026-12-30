@@ -62,6 +62,14 @@ internal static class ContainersPoolRuntime
     private const int GridPoolMaxPerKey = 8;
     private const int GridPoolMaxTotal = 48;
     private static bool _gridPoolOk;
+    // Pooled GridView instances cloned from GeneratedGridsView._gridViewTemplate (pockets, backpacks...):
+    // vanilla instantiates a fresh GridView clone per grid on every GeneratedGridsView.Show (~0.3 ms each)
+    // and a pooled grids view accumulates stale clones under itself; recycle and hand them back instead.
+    private static readonly Dictionary<IntPtr, List<GridView>> GridViewPool = new();
+    private static readonly Dictionary<IntPtr, IntPtr> GridViewTemplates = new();
+    private const int GridViewPoolMaxPerTemplate = 16;
+    private const int GridViewPoolMaxTotal = 64;
+    private static bool _gridViewPoolOk;
     private static readonly HashSet<string> Logged = new();
     private static readonly List<ContainersPanel> PrewarmPanels = new();
 
@@ -181,6 +189,15 @@ internal static class ContainersPoolRuntime
     // flushed synchronously if the next corpse opens before it ran.
     private static bool _corpseTabHidePending;
     private static int _corpseTabHideDelay;
+    // Held corpse loot UI: on close the whole loot UI (clone tab, ContainersPanel, pooled slot views and
+    // their grid/item views) stays built and shown off-canvas; only ComplexStashPanel.UI is disposed to
+    // unregister the loot ItemContext. An unchanged reopen of the same corpse skips the entire rebuild
+    // (see RestoreHeldCorpseForReuse); any other inventory/loot open tears the held UI down first.
+    private static bool _corpseHeld;
+    private static IntPtr _corpseHeldEquipmentKey;
+    private static List<string>? _corpseHeldItemIds;
+    private static int _urgentCloseUntilFrame;
+    private const double DeferredKillBudgetUrgentMs = 3.2;
 
     // Container loot (SimpleStashPanel shown by the raid ItemsPanel) tracking, used to keep it open across
     // the Gear <-> Health top-level tab switch like the corpse loot panel.
@@ -208,6 +225,7 @@ internal static class ContainersPoolRuntime
         RestoreItemsPanelIfNeeded();
         RestoreAuxPanelsIfNeeded();
         ClearGridPool(true);
+        ClearGridViewPool(true);
         PendingClose.Clear();
         _pendingCloseDelayFrames = 0;
         _tabSwitchKeepLoot = false;
@@ -269,6 +287,10 @@ internal static class ContainersPoolRuntime
         _corpseTab = null;
         _corpseTabHidePending = false;
         _corpseTabHideDelay = 0;
+        _corpseHeld = false;
+        _corpseHeldEquipmentKey = IntPtr.Zero;
+        _corpseHeldItemIds = null;
+        _urgentCloseUntilFrame = 0;
         _corpsePrewarmPending = false;
         _corpsePrewarmNextFrame = 0;
         _worldRef = null;
@@ -394,12 +416,13 @@ internal static class ContainersPoolRuntime
 
     private static void TickPendingClose()
     {
+        bool urgent = Time.frameCount <= _urgentCloseUntilFrame;
         if (_corpseTabHidePending)
         {
-            if (_corpseTabHideDelay > 0) { _corpseTabHideDelay--; return; }
+            if (!urgent && _corpseTabHideDelay > 0) { _corpseTabHideDelay--; return; }
             try
             {
-                if (Time.unscaledDeltaTime * 1000.0 <= DeferredCloseQuietMs) FlushCorpseTabHide("deferred");
+                if (urgent || Time.unscaledDeltaTime * 1000.0 <= DeferredCloseQuietMs) FlushCorpseTabHide("deferred");
             }
             catch (Exception ex) { NoteError("pending-tabhide", ex); }
             return; // one unit of deferred work per frame
@@ -409,16 +432,23 @@ internal static class ContainersPoolRuntime
             _pendingCloseDelayFrames = 0;
             return;
         }
-        if (_pendingCloseDelayFrames > 0)
+        if (urgent)
+        {
+            _pendingCloseDelayFrames = 0;
+        }
+        else if (_pendingCloseDelayFrames > 0)
         {
             _pendingCloseDelayFrames--;
             return;
         }
         try
         {
-            // Only tear down on a frame that was already at or below the normal frame time, and only one
-            // pooled view per frame, so the deferred close never turns into its own recurring spike.
-            if (Time.unscaledDeltaTime * 1000.0 > DeferredCloseQuietMs) return;
+            // Normal mode: only tear down on a frame that was already at or below the normal frame time,
+            // one view/chunk per frame, so deferred teardown never turns into its own recurring spike.
+            // Urgent mode (another corpse is about to rebuild in a couple of frames): use a larger budget
+            // so the pooled slot views are released before that corpse's ContainersPanel.Show reuses them.
+            if (!urgent && Time.unscaledDeltaTime * 1000.0 > DeferredCloseQuietMs) return;
+            double budgetMs = urgent ? DeferredKillBudgetUrgentMs : DeferredKillBudgetMs;
             while (PendingClose.Count > 0)
             {
                 IntPtr key = PendingClose.Dequeue();
@@ -431,10 +461,10 @@ internal static class ContainersPoolRuntime
                     Pool.Remove(key);
                     continue;
                 }
-                if (StagePendingViewClose(entry.View))
+                if (StagePendingViewClose(entry.View, budgetMs))
                 {
                     // Heavy view: item views were killed within this frame's budget; keep it queued for
-                    // the next quiet idle frame and close it once its grids are empty.
+                    // the next idle frame and close it once its grids are empty.
                     entry.NeedsClose = true;
                     PendingClose.Enqueue(key);
                     return;
@@ -454,7 +484,7 @@ internal static class ContainersPoolRuntime
     /// them from GridView.ItemViews. Returns true while item views remain (the view stays queued for the
     /// next idle frame); returns false when the view can be closed normally on this frame.
     /// </summary>
-    private static bool StagePendingViewClose(SlotView view)
+    private static bool StagePendingViewClose(SlotView view, double budgetMs)
     {
         try
         {
@@ -488,7 +518,7 @@ internal static class ContainersPoolRuntime
                         catch (Exception ex) { NoteError("stage-kill", ex); }
                     }
                     double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                    if (elapsed >= DeferredKillBudgetMs)
+                    if (elapsed >= budgetMs)
                     {
                         for (int j = i; j < gvs.Length; j++)
                         {
@@ -1805,6 +1835,34 @@ internal static class ContainersPoolRuntime
     }
 
     /// <summary>
+    /// Called from ItemsPanel.Show prefix when a new inventory/loot open is requested. While a corpse loot
+    /// UI is held off-canvas: a request for the same corpse equipment is left for TryFastComplexStashShow
+    /// to verify and reuse; any other request (plain inventory, container loot, another corpse) tears the
+    /// held UI down now. Another corpse needs the pooled slot views within a couple of frames, so its
+    /// teardown is flushed urgently; plain inventory / container loot reuse normal deferred chunking.
+    /// </summary>
+    internal static void OnItemsPanelOpenRequest(CompoundItem? lootItem, bool inRaid)
+    {
+        if (!_enabled || !inRaid || !_corpseHeld) return;
+        try
+        {
+            if (!IsTrackedRaidScreenAlive())
+            {
+                _corpseHeld = false;
+                _corpseHeldItemIds = null;
+                return;
+            }
+            var eq = lootItem as InventoryEquipment;
+            if (eq != null && eq.Pointer != IntPtr.Zero && eq.Pointer == _corpseHeldEquipmentKey) return;
+            TeardownHeldCorpseLoot(eq != null ? "other-corpse" : "other-inventory", eq != null);
+        }
+        catch (Exception ex)
+        {
+            NoteError("items-open-request", ex);
+        }
+    }
+
+    /// <summary>
     /// ContainersPanel.Show prefix hook. Returns true when the original Show was skipped for the
     /// player's in-raid panel (views already built and kept alive).
     /// </summary>
@@ -2011,6 +2069,193 @@ internal static class ContainersPoolRuntime
         _complexPanelMoved = false;
     }
 
+    // ---- Held corpse loot UI (unchanged same-corpse reopen skips the rebuild) ----
+
+    private static List<string>? CaptureCorpseItemIds(InventoryEquipment? equipment)
+    {
+        if (equipment == null || equipment.Pointer == IntPtr.Zero) return null;
+        try
+        {
+            var ids = new List<string>();
+            var visited = new HashSet<IntPtr>();
+            var stack = new Stack<Item>();
+            stack.Push(equipment);
+            while (stack.Count > 0)
+            {
+                var it = stack.Pop();
+                if (it == null || it.Pointer == IntPtr.Zero || !visited.Add(it.Pointer)) continue;
+                try
+                {
+                    string id = it.Id;
+                    if (!string.IsNullOrEmpty(id)) ids.Add(id);
+                }
+                catch { }
+                if (it is CompoundItem compound)
+                {
+                    try
+                    {
+                        var slots = compound.Slots;
+                        if (slots != null)
+                        {
+                            for (int i = 0; i < slots.Length; i++)
+                            {
+                                var si = slots[i]?.ContainedItem;
+                                if (si != null && si.Pointer != IntPtr.Zero) stack.Push(si);
+                            }
+                        }
+                    }
+                    catch (Exception ex) { NoteError("corpse-snapshot-slots", ex); }
+                    try
+                    {
+                        var containers = compound.Containers;
+                        if (containers != null)
+                        {
+                            foreach (var c in containers)
+                            {
+                                if (c == null) continue;
+                                var cItems = c.Items;
+                                if (cItems == null) continue;
+                                foreach (var ci in cItems)
+                                    if (ci != null && ci.Pointer != IntPtr.Zero) stack.Push(ci);
+                            }
+                        }
+                    }
+                    catch (Exception ex) { NoteError("corpse-snapshot-containers", ex); }
+                }
+            }
+            ids.Sort(StringComparer.Ordinal);
+            return ids;
+        }
+        catch (Exception ex)
+        {
+            NoteError("corpse-snapshot", ex);
+            return null;
+        }
+    }
+
+    private static bool CanReuseHeldCorpse(ComplexStashPanel panel, InventoryController? inventoryController, InventoryEquipment? equipment, ItemUiContext? itemUiContext)
+    {
+        try
+        {
+            if (!_corpseHeld || panel.Pointer != _complexPanelKey) return false;
+            if (equipment == null || equipment.Pointer == IntPtr.Zero || equipment.Pointer != _corpseHeldEquipmentKey) return false;
+            if (inventoryController == null || panel._inventoryController == null || inventoryController.Pointer != panel._inventoryController.Pointer) return false;
+            if (itemUiContext == null || panel._itemUiContext == null || itemUiContext.Pointer != panel._itemUiContext.Pointer) return false;
+            if (!IsAliveTab(_corpseTab) || !ReferenceEquals(panel._equipmentPanel, _corpseTab)) return false;
+            if (panel._equipment == null || panel._equipment.Pointer != _corpseHeldEquipmentKey) return false;
+            if (panel._equipmentContext == null || panel._containersPanel == null || panel._complexPanel == null || panel.UI == null) return false;
+            if (!IsTrackedRaidScreenAlive()) return false;
+            var snapshot = _corpseHeldItemIds;
+            if (snapshot == null) return false;
+            var now = CaptureCorpseItemIds(equipment);
+            if (now == null || now.Count != snapshot.Count) return false;
+            for (int i = 0; i < snapshot.Count; i++)
+                if (!string.Equals(snapshot[i], now[i], StringComparison.Ordinal)) return false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            NoteError("held-reuse-check", ex);
+            return false;
+        }
+    }
+
+    private static void RestoreHeldCorpseForReuse(ComplexStashPanel panel, InventoryController? inventoryController, SkillManager? skills, InsuranceCompany? insurance, ItemUiContext? itemUiContext)
+    {
+        try
+        {
+            try
+            {
+                if (_complexPanelMoved && panel._complexPanel != null)
+                {
+                    panel._complexPanel.transform.localPosition = _complexPanelHomeLocalPos;
+                    _complexPanelMoved = false;
+                }
+            }
+            catch (Exception ex) { NoteError("held-reuse-move", ex); }
+            if (inventoryController != null) panel._inventoryController = inventoryController;
+            if (skills != null) panel._skills = skills;
+            if (insurance != null) panel._insurance = insurance;
+            try
+            {
+                if (!panel.gameObject.activeSelf) panel.gameObject.SetActive(true);
+                if (panel._complexPanel != null && !panel._complexPanel.activeSelf) panel._complexPanel.SetActive(true);
+            }
+            catch (Exception ex) { NoteError("held-reuse-active", ex); }
+            // panel.UI was disposed at close (which unregistered the loot ItemContext); re-register the
+            // original context the kept views are bound to (the new open's context is a fresh object).
+            try
+            {
+                panel._itemUiContext?.RegisterView(panel._equipmentContext);
+                var captured = panel;
+                panel.UI.AddDisposable(new Action(() =>
+                {
+                    try { captured._itemUiContext?.UnregisterView(captured._equipmentContext); } catch { }
+                }));
+            }
+            catch (Exception ex) { NoteError("held-reuse-register", ex); }
+            _corpseHeld = false;
+            _corpseHeldItemIds = null;
+            _complexPanelShown = true;
+            _complexKeptForTabSwitch = false;
+            if (_tabSwitchKeepLoot) _tabSwitchKeepLoot = false;
+            LogOnce("corpse-held-reuse", "corpse: unchanged corpse reopened; held loot UI reused (full rebuild skipped)");
+        }
+        catch (Exception ex)
+        {
+            NoteError("held-reuse", ex);
+        }
+    }
+
+    /// <summary>
+    /// Tears down the held corpse loot UI (called when another inventory/loot panel opens, or when a
+    /// different/changed corpse is shown on the tracked panel). Detaches the pooled slot views, hides the
+    /// clone tab, disposes the containers panel UI and restores the vanilla null refs (UnConfigure). When
+    /// <paramref name="urgent"/> is true (another corpse is about to rebuild in a couple of frames), the
+    /// tab hide runs immediately and pending slot-view closes use a larger per-frame budget for a few
+    /// frames so the pooled views are released before that corpse's ContainersPanel.Show reuses them.
+    /// </summary>
+    private static void TeardownHeldCorpseLoot(string reason, bool urgent)
+    {
+        if (!_corpseHeld) return;
+        _corpseHeld = false;
+        _corpseHeldItemIds = null;
+        _complexPanelShown = false;
+        _complexKeptForTabSwitch = false;
+        var panel = _complexPanelRef;
+        try
+        {
+            if (panel != null && panel.Pointer != IntPtr.Zero && panel.m_CachedPtr != IntPtr.Zero && panel.Pointer == _complexPanelKey)
+            {
+                _corpseTabHidePending = true;
+                _corpseTabHideDelay = urgent ? 0 : PendingCloseDelayFrames;
+                if (urgent)
+                {
+                    FlushCorpseTabHide(reason);
+                    _urgentCloseUntilFrame = Time.frameCount + 8;
+                    _pendingCloseDelayFrames = 0;
+                }
+                try { panel._containersPanel?.Close(); }
+                catch (Exception ex) { NoteError("held-close-containers-" + reason, ex); }
+                try { panel.UI.Dispose(); }
+                catch (Exception ex) { NoteError("held-close-ui-" + reason, ex); }
+                try { panel.UnConfigure(); }
+                catch (Exception ex) { NoteError("held-unconfigure-" + reason, ex); }
+                LogNote("corpse", $"held corpse loot torn down ({reason}, urgent={urgent})");
+            }
+            else
+            {
+                _corpseTabHidePending = false;
+                _corpseTabHideDelay = 0;
+                _complexPanelKey = IntPtr.Zero;
+                _complexPanelRef = null;
+                _corpseTab = null;
+                LogNote("corpse", $"held corpse loot state cleared ({reason}, panel not alive)");
+            }
+        }
+        catch (Exception ex) { NoteError("held-teardown-" + reason, ex); }
+    }
+
     /// <summary>Called before ComplexStashPanel.Show (both fast path and native fallback): if our custom
     /// Close hid the complex panel off-canvas, restore it first.</summary>
     internal static void OnComplexStashShowEnter(ComplexStashPanel? panel)
@@ -2039,11 +2284,34 @@ internal static class ContainersPoolRuntime
         if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
-            if (!IsTrackedRaidScreenAlive()) { LogOnce("corpse-miss-screen", "corpse: reuse miss (raid screen not alive)"); return false; }
-            if (_complexPanelKey != panel.Pointer) { LogOnce("corpse-miss-key", $"corpse: reuse miss (panel key changed 0x{_complexPanelKey.ToInt64() & 0xFFFFFF:X} -> 0x{panel.Pointer.ToInt64() & 0xFFFFFF:X})"); return false; }
+            if (!IsTrackedRaidScreenAlive())
+            {
+                if (_corpseHeld) { _corpseHeld = false; _corpseHeldItemIds = null; }
+                LogOnce("corpse-miss-screen", "corpse: reuse miss (raid screen not alive)");
+                return false;
+            }
+            if (_complexPanelKey != panel.Pointer)
+            {
+                if (_corpseHeld) { _corpseHeld = false; _corpseHeldItemIds = null; }
+                LogOnce("corpse-miss-key", $"corpse: reuse miss (panel key changed 0x{_complexPanelKey.ToInt64() & 0xFFFFFF:X} -> 0x{panel.Pointer.ToInt64() & 0xFFFFFF:X})");
+                return false;
+            }
 
             // A deferred clone-tab Hide from the previous corpse close must finish before the tab is re-shown.
             FlushCorpseTabHide("show");
+
+            // Held loot UI from the previous close: if this is the same unchanged corpse, reuse everything
+            // untouched (the rebuild is skipped entirely). Otherwise tear the held UI down first and fall
+            // through to the normal rebuild path below.
+            if (_corpseHeld && _complexPanelKey == panel.Pointer)
+            {
+                if (CanReuseHeldCorpse(panel, inventoryController, equipment, itemUiContext))
+                {
+                    RestoreHeldCorpseForReuse(panel, inventoryController, skills, insurance, itemUiContext);
+                    return true;
+                }
+                TeardownHeldCorpseLoot("corpse-switch", true);
+            }
 
             // Gear <-> Health top-level tab switch: the same corpse loot panel stayed displayed because the
             // preceding ComplexStashPanel.Close (and UnConfigure) was skipped; skip this Show as well so the
@@ -2130,6 +2398,8 @@ internal static class ContainersPoolRuntime
             _complexPanelShown = true;
             _complexKeptForTabSwitch = false;
             _corpseTabHidePending = false;
+            _corpseHeld = false;
+            _corpseHeldItemIds = null;
             if (_tabSwitchKeepLoot) _tabSwitchKeepLoot = false;
         }
         catch (Exception ex)
@@ -2149,6 +2419,18 @@ internal static class ContainersPoolRuntime
         if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
+            if (_complexPanelKey != IntPtr.Zero && panel.Pointer == _complexPanelKey && IsTrackedRaidScreenAlive()
+                && (_corpseHeld || (!_inItemsPanelCloseDispose && _complexPanelShown && !_complexPanelMoved
+                    && _corpseTab != null && panel._equipmentPanel == _corpseTab
+                    && panel._equipment != null && panel._equipmentContext != null
+                    && panel._inventoryController != null && panel._itemUiContext != null
+                    && panel._complexPanel != null && panel._containersPanel != null && panel.UI != null)))
+            {
+                // Normal corpse close / held state: ItemsPanel.UI.Dispose calls UnConfigure just before (or
+                // after) ComplexStashPanel.Close; keep the refs so the held loot UI stays fully configured.
+                LogOnce("corpse-held-unconfigure-skip", "corpse: ComplexStashPanel.UnConfigure skipped (loot UI held intact)");
+                return true;
+            }
             if (!_inItemsPanelCloseDispose) return false;
             if (!_complexKeptForTabSwitch && !IsTabSwitchKeepLoot()) return false;
             if (_complexPanelKey == IntPtr.Zero || panel.Pointer != _complexPanelKey) return false;
@@ -2194,6 +2476,13 @@ internal static class ContainersPoolRuntime
                 return false;
             }
 
+            // Already closed by us (held intact or torn down): a second Close from ItemsPanel.UI.Dispose
+            // during FlushKeptScreen must not re-run the close handling.
+            if (_corpseHeld || (!_complexPanelShown && !_complexKeptForTabSwitch))
+            {
+                return true;
+            }
+
             // Gear <-> Health top-level tab switch: the loot panel stays on screen inside the same
             // ItemsPanel, so leave it fully intact (no off-canvas move, no tab.Hide, no ContainersPanel
             // close/reclaim, no UI.Dispose). The UnConfigure disposable is skipped too, and the
@@ -2207,11 +2496,45 @@ internal static class ContainersPoolRuntime
                 return true;
             }
 
+            // Normal close: hold the entire loot UI intact off-canvas (clone tab, ContainersPanel, pooled
+            // slot views and their item/grid views all stay shown; refs stay configured because the
+            // matching UnConfigure call is skipped). Only ComplexStashPanel.UI is disposed: its disposable
+            // unregisters the loot ItemContext from ItemUiContext. An unchanged reopen of the same corpse
+            // then skips the whole rebuild; any other inventory/loot open tears it down (see
+            // TeardownHeldCorpseLoot).
+            if (tab != null && panel._equipmentPanel == tab
+                && panel._equipment != null && panel._equipmentContext != null
+                && panel._inventoryController != null && panel._itemUiContext != null
+                && panel._complexPanel != null && panel._containersPanel != null && panel.UI != null)
+            {
+                try
+                {
+                    if (!_complexPanelMoved && panel._complexPanel != null)
+                    {
+                        var tr = panel._complexPanel.transform;
+                        _complexPanelHomeLocalPos = tr.localPosition;
+                        tr.localPosition = _complexPanelHomeLocalPos + new Vector3(100000f, 0f, 0f);
+                        _complexPanelMoved = true;
+                    }
+                }
+                catch (Exception ex) { NoteError("corpse-close-complex", ex); }
+                _corpseHeld = true;
+                _corpseHeldEquipmentKey = panel._equipment.Pointer;
+                _corpseHeldItemIds = CaptureCorpseItemIds(panel._equipment);
+                _corpseTabHidePending = false;
+                _corpseTabHideDelay = 0;
+                try { panel.UI.Dispose(); } // <Show>b__14_0: ItemUiContext.UnregisterView(equipmentContext)
+                catch (Exception ex) { NoteError("corpse-close-ui", ex); }
+                _complexPanelShown = false;
+                _complexKeptForTabSwitch = false;
+                LogOnce("corpse-held-close", "corpse: ComplexStashPanel.Close replaced (loot UI held intact off-canvas for instant reopen)");
+                return true;
+            }
+
             try
             {
-                // Hide the whole complex loot panel off-canvas instead of deactivating it, and keep the root
-                // active: the next corpse Show then avoids Complex Loot Panel / Containers Scrollview
-                // SetActive(true) (~1.5-2 + ~3.8 ms) and the associated OnEnable canvas re-dirty.
+                // Fallback teardown (fields missing): hide the whole complex loot panel off-canvas instead
+                // of deactivating it, and keep the root active.
                 if (!_complexPanelMoved && panel._complexPanel != null)
                 {
                     var tr = panel._complexPanel.transform;
@@ -2227,7 +2550,7 @@ internal static class ContainersPoolRuntime
             _corpseTabHideDelay = PendingCloseDelayFrames;
             try { panel._containersPanel?.Close(); }
             catch (Exception ex) { NoteError("corpse-close-containers", ex); }
-            try { panel.UI.Dispose(); }
+            try { panel.UI?.Dispose(); }
             catch (Exception ex) { NoteError("corpse-close-ui", ex); }
             _complexPanelShown = false;
             _complexKeptForTabSwitch = false;
@@ -2790,6 +3113,103 @@ internal static class ContainersPoolRuntime
         }
     }
 
+    // ---- GeneratedGridsView GridView clone pooling ----
+
+    private static void ClearGridViewPool(bool destroy)
+    {
+        if (destroy)
+        {
+            foreach (var list in GridViewPool.Values)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var gv = list[i];
+                    try { if (gv != null && gv.Pointer != IntPtr.Zero && gv.m_CachedPtr != IntPtr.Zero) UnityEngine.Object.Destroy(gv.gameObject); } catch { }
+                }
+            }
+        }
+        GridViewPool.Clear();
+        GridViewTemplates.Clear();
+    }
+
+    internal static void EnableGridViewPool(bool enabled)
+    {
+        _gridViewPoolOk = enabled;
+    }
+
+    /// <summary>GeneratedGridsView.&lt;Show&gt;b__1_0 prefix hook: reuse a pooled GridView clone for the
+    /// same _gridViewTemplate instead of Object.Instantiate on every container Show.</summary>
+    internal static bool TryTakePooledGridView(GeneratedGridsView? owner, ref GridView result)
+    {
+        if (!_enabled || !_gridViewPoolOk || owner == null || owner.Pointer == IntPtr.Zero) return false;
+        try
+        {
+            var template = owner._gridViewTemplate;
+            if (template == null || template.Pointer == IntPtr.Zero || template.m_CachedPtr == IntPtr.Zero) return false;
+            IntPtr key = template.Pointer;
+            if (!GridViewPool.TryGetValue(key, out var list)) return false;
+            while (list.Count > 0)
+            {
+                int last = list.Count - 1;
+                var gv = list[last];
+                list.RemoveAt(last);
+                if (gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) continue;
+                try { gv.transform.SetParent(owner.transform, false); }
+                catch (Exception ex) { NoteError("gv-pool-parent", ex); continue; }
+                if (GridViewTemplates.Count > 512) GridViewTemplates.Clear();
+                GridViewTemplates[gv.Pointer] = key;
+                result = gv;
+                LogOnce("gv-pool-reuse", "grid-pool: reused pooled GridView clone instead of Instantiate");
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            NoteError("gv-pool-take", ex);
+            return false;
+        }
+    }
+
+    /// <summary>GeneratedGridsView.&lt;Show&gt;b__1_0 postfix hook: remember which template a freshly
+    /// instantiated GridView clone came from so it can be recycled once the grids view is parked.</summary>
+    internal static void RememberGridViewTemplate(GeneratedGridsView? owner, GridView? created)
+    {
+        if (!_enabled || !_gridViewPoolOk || owner == null || created == null || created.Pointer == IntPtr.Zero) return;
+        try
+        {
+            var template = owner._gridViewTemplate;
+            if (template == null || template.Pointer == IntPtr.Zero) return;
+            if (GridViewTemplates.Count > 512) GridViewTemplates.Clear();
+            GridViewTemplates[created.Pointer] = template.Pointer;
+        }
+        catch (Exception ex)
+        {
+            NoteError("gv-pool-remember", ex);
+        }
+    }
+
+    private static bool TryPoolGridView(GridView? gv)
+    {
+        if (!_enabled || !_gridViewPoolOk || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
+        if (!GridViewTemplates.TryGetValue(gv.Pointer, out var key)) return false;
+        GridViewTemplates.Remove(gv.Pointer);
+        int total = 0;
+        foreach (var pair in GridViewPool) total += pair.Value.Count;
+        if (total >= GridViewPoolMaxTotal) return false;
+        if (!GridViewPool.TryGetValue(key, out var list))
+        {
+            list = new List<GridView>();
+            GridViewPool[key] = list;
+        }
+        if (list.Count >= GridViewPoolMaxPerTemplate) return false;
+        try { gv.transform.SetParent(null, false); }
+        catch { return false; }
+        list.Add(gv);
+        LogOnce("gv-pool-recycle", "grid-pool: recycled GridView clone into pool");
+        return true;
+    }
+
     // ---- ContainedGridsView pooling (SearchableItemView grid layouts) ----
 
     private static void ClearGridPool(bool destroy)
@@ -2931,10 +3351,16 @@ internal static class ContainersPoolRuntime
                 var gvs = grids.GridViews;
                 if (gvs != null)
                 {
+                    bool generated = grids is GeneratedGridsView;
                     for (int i = 0; i < gvs.Length; i++)
                     {
                         var gv = gvs[i];
-                        if (gv != null && gv.Pointer != IntPtr.Zero && gv.m_CachedPtr != IntPtr.Zero && gv.Grid != null) gv.Close();
+                        if (gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) continue;
+                        if (gv.Grid != null) gv.Close();
+                        // GeneratedGridsView.Show instantiates a fresh clone of _gridViewTemplate for every
+                        // grid on each Show; park the closed clone in the GridView pool instead of leaving
+                        // it under the pooled grids view.
+                        if (generated) TryPoolGridView(gv);
                     }
                 }
                 var svs = grids.SlotViews;

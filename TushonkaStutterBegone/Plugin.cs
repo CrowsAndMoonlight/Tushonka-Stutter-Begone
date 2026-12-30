@@ -163,6 +163,12 @@ public sealed class Plugin : BasePlugin
             prefix: nameof(Patches.SearchableGridsCleanupPrefix),
             useDefaultFinalizer: false);
 
+        TryPatch(harmony, statuses, "GeneratedGridsView.Show grid clone",
+            AccessTools.Method(typeof(GeneratedGridsView), "<Show>b__1_0"),
+            prefix: nameof(Patches.GeneratedGridViewCreatePrefix),
+            postfix: nameof(Patches.GeneratedGridViewCreatePostfix),
+            useDefaultFinalizer: false);
+
         TryPatch(harmony, statuses, "SimpleStashPanel.Show",
             AccessTools.Method(typeof(SimpleStashPanel), "Show"),
             prefix: nameof(Patches.SimpleStashShowPrefix),
@@ -225,6 +231,7 @@ public sealed class Plugin : BasePlugin
         ContainersPoolRuntime.EnableItemsPanelKeepActive(getActiveSelfTarget != null && statuses["GameObject.get_activeSelf"] == "ok");
         ContainersPoolRuntime.EnableGridPool(statuses.TryGetValue("ContainedGridsView.CreateGrids", out var cgStatus) && cgStatus == "ok"
             && statuses.TryGetValue("SearchableItemView.Show cleanup", out var gcStatus) && gcStatus == "ok");
+        ContainersPoolRuntime.EnableGridViewPool(statuses.TryGetValue("GeneratedGridsView.Show grid clone", out var gvStatus) && gvStatus == "ok");
 
 #if TSB_PROFILING
         if (profilingOn)

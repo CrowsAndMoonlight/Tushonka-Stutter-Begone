@@ -136,6 +136,7 @@ internal static class Patches
             ContainersPoolRuntime.EndRaidClose();
             ContainersPoolRuntime.NoteItemsPanelState(__instance);
             ContainersPoolRuntime.NoteItemsPanelShow(__instance, lootItem, inRaid);
+            ContainersPoolRuntime.OnItemsPanelOpenRequest(lootItem, inRaid);
             ContainersPoolRuntime.BeginItemsPanelShow(__instance);
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("items-show", ex); }
@@ -343,6 +344,18 @@ internal static class Patches
     {
         try { return !ContainersPoolRuntime.TryRecycleGridsForCleanup(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("grid-cleanup", ex); return true; }
+    }
+
+    internal static bool GeneratedGridViewCreatePrefix(GeneratedGridsView __instance, ref GridView __result)
+    {
+        try { return !ContainersPoolRuntime.TryTakePooledGridView(__instance, ref __result); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-pool-create", ex); return true; }
+    }
+
+    internal static void GeneratedGridViewCreatePostfix(GeneratedGridsView __instance, GridView __result)
+    {
+        try { ContainersPoolRuntime.RememberGridViewTemplate(__instance, __result); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("gv-pool-remember", ex); }
     }
 
     internal static bool SimpleStashShowPrefix(SimpleStashPanel __instance, CompoundItem item)

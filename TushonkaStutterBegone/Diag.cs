@@ -44,6 +44,19 @@ internal static class Diag
         Timed(harmony, statuses, "GridView.CreateItemView", M(typeof(GridView), "CreateItemView", 4), nameof(PostGridCreateItemView), 0.15);
         Timed(harmony, statuses, "GridView.Close", M(typeof(GridView), "Close", 0), nameof(PostGridClose), 0.2);
         Timed(harmony, statuses, "ItemView.Kill", M(typeof(ItemView), "Kill", 0), nameof(PostItemViewKill), 0.12);
+
+        // Per-item view construction breakdown (heavy corpse opens).
+        Timed(harmony, statuses, "GridItemView.NewGridItemView", M(typeof(GridItemView), "NewGridItemView", -1), nameof(PostGridItemViewNew), 0.15);
+        Timed(harmony, statuses, "ItemView.Init", M(typeof(ItemView), "Init", 0), nameof(PostItemViewInit), 0.10);
+        Timed(harmony, statuses, "ItemView.NewItemView", M(typeof(ItemView), "NewItemView", -1), nameof(PostItemViewNewItemView), 0.10);
+        Timed(harmony, statuses, "ItemViewFactory.LoadItemIcon", M(typeof(ItemViewFactory), "LoadItemIcon", 3), nameof(PostLoadItemIcon), 0.10);
+        Timed(harmony, statuses, "GridView.SetItemViewPosition", M(typeof(GridView), "SetItemViewPosition", 2), nameof(PostSetItemViewPosition), 0.10);
+        Timed(harmony, statuses, "ItemUiContext.CreateSlotItemView", M(typeof(ItemUiContext), "CreateSlotItemView", 5), nameof(PostCreateSlotItemView), 0.15);
+
+        // Canvas rebuild breakdown (PlayerUpdateCanvases).
+        Timed(harmony, statuses, "TextMeshProUGUI.Rebuild", M(typeof(TMPro.TextMeshProUGUI), "Rebuild", 1), nameof(PostTmpRebuild), 0.10);
+        Timed(harmony, statuses, "TextMeshProUGUI.GenerateTextMesh", M(typeof(TMPro.TextMeshProUGUI), "GenerateTextMesh", 0), nameof(PostTmpGenerate), 0.10);
+        Timed(harmony, statuses, "LayoutRebuilder.Rebuild", M(typeof(UnityEngine.UI.LayoutRebuilder), "Rebuild", 1), nameof(PostLayoutRebuild), 0.15);
         Timed(harmony, statuses, "SearchableView.Show", M(typeof(SearchableView), "Show", 2), nameof(PostSearchableViewShow), 0.2);
         Timed(harmony, statuses, "SearchableSlotView.CreateSlots", M(typeof(SearchableSlotView), "CreateSlots", 1), nameof(PostCreateSlots), 0.2);
         Timed(harmony, statuses, "SlotView.Show", M(typeof(SlotView), "Show", 7), nameof(PostSlotViewShow), 0.2);
@@ -198,6 +211,15 @@ internal static class Diag
     public static void PostGridCreateItemView(long __state) => LogTimed(__state, nameof(PostGridCreateItemView), "GridView.CreateItemView");
     public static void PostGridClose(long __state) => LogTimed(__state, nameof(PostGridClose), "GridView.Close");
     public static void PostItemViewKill(long __state) => LogTimed(__state, nameof(PostItemViewKill), "ItemView.Kill");
+    public static void PostGridItemViewNew(long __state) => LogTimed(__state, nameof(PostGridItemViewNew), "GridItemView.NewGridItemView");
+    public static void PostItemViewInit(long __state) => LogTimed(__state, nameof(PostItemViewInit), "ItemView.Init");
+    public static void PostItemViewNewItemView(long __state) => LogTimed(__state, nameof(PostItemViewNewItemView), "ItemView.NewItemView");
+    public static void PostLoadItemIcon(long __state) => LogTimed(__state, nameof(PostLoadItemIcon), "ItemViewFactory.LoadItemIcon");
+    public static void PostSetItemViewPosition(long __state) => LogTimed(__state, nameof(PostSetItemViewPosition), "GridView.SetItemViewPosition");
+    public static void PostCreateSlotItemView(long __state) => LogTimed(__state, nameof(PostCreateSlotItemView), "ItemUiContext.CreateSlotItemView");
+    public static void PostTmpRebuild(long __state) => LogTimed(__state, nameof(PostTmpRebuild), "TextMeshProUGUI.Rebuild");
+    public static void PostTmpGenerate(long __state) => LogTimed(__state, nameof(PostTmpGenerate), "TextMeshProUGUI.GenerateTextMesh");
+    public static void PostLayoutRebuild(long __state) => LogTimed(__state, nameof(PostLayoutRebuild), "LayoutRebuilder.Rebuild");
     public static void PostSearchableViewShow(long __state) => LogTimed(__state, nameof(PostSearchableViewShow), "SearchableView.Show");
     public static void PostCreateSlots(long __state) => LogTimed(__state, nameof(PostCreateSlots), "SearchableSlotView.CreateSlots");
     public static void PostSlotViewShow(long __state, Slot slot)

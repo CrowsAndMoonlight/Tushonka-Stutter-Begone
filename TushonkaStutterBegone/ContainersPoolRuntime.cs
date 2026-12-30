@@ -79,13 +79,15 @@ internal static class ContainersPoolRuntime
     // grid item-view creation inside it may be deferred across the following quiet frames.
     private static int _lootDeferScope;
     private static int _lootDeferScopeFrame;
+    private static int _lootDeferImmediateLeft;
     private static bool _simpleShowDeferArmed;
     private static bool _containersShowDeferArmed;
     private static IntPtr _deferWindowGridKey;
     private static int _deferWindowFrame;
     private static int _deferImmediateLeft;
-    private const int DeferredGridMinItems = 7;
-    private const int DeferredGridImmediatePerGrid = 5;
+    // Total grid item views allowed in-frame per in-raid loot/container Show; the rest of the open's
+    // item views (across all grids) are spread over the following quiet frames.
+    private const int DeferredImmediateViewsPerOpen = 8;
     private const int DeferredItemViewMaxQueue = 160;
     private const double DeferredItemViewBudgetMs = 2.2;
     private const float DeferredItemViewQuietMs = 12.0f;
@@ -3360,6 +3362,7 @@ internal static class ContainersPoolRuntime
 
     internal static void EnterLootDeferScope()
     {
+        if (_lootDeferScope == 0) _lootDeferImmediateLeft = DeferredImmediateViewsPerOpen;
         _lootDeferScope++;
         _lootDeferScopeFrame = Time.frameCount;
     }
@@ -3409,11 +3412,19 @@ internal static class ContainersPoolRuntime
             var coll = grid?.ItemCollection;
             int count = 0;
             try { if (coll != null) count = coll.Count; } catch { }
-            if (count <= DeferredGridMinItems) return;
+            if (count <= 0) return;
+            int immediate = Math.Min(count, Math.Max(0, _lootDeferImmediateLeft));
+            if (immediate >= count)
+            {
+                // Whole grid fits in the per-open in-frame budget: nothing deferred for this grid.
+                _lootDeferImmediateLeft -= count;
+                return;
+            }
+            _lootDeferImmediateLeft -= immediate;
             _deferWindowGridKey = gv.Pointer;
             _deferWindowFrame = Time.frameCount;
-            _deferImmediateLeft = DeferredGridImmediatePerGrid;
-            LogNote("timing", $"defer: grid 0x{gv.Pointer.ToInt64() & 0xFFFFFF:X} has {count} items; first {DeferredGridImmediatePerGrid} created in-frame, rest over following frames");
+            _deferImmediateLeft = immediate;
+            LogNote("timing", $"defer: grid 0x{gv.Pointer.ToInt64() & 0xFFFFFF:X} has {count} items; {immediate} created in-frame, {count - immediate} over following frames (open budget left {_lootDeferImmediateLeft})");
         }
         catch (Exception ex)
         {
@@ -3435,9 +3446,9 @@ internal static class ContainersPoolRuntime
     }
 
     /// <summary>
-    /// GridView.CreateItemView prefix: inside a heavy corpse grid's Show window, only the first
-    /// DeferredGridImmediatePerGrid calls run normally; later calls during that Show are queued and
-    /// created on following quiet frames instead (PrepareItems discards the returned ItemView).
+    /// GridView.CreateItemView prefix: inside an in-raid loot/container Show, item views beyond the
+    /// per-open in-frame budget are queued and created on following quiet frames instead
+    /// (PrepareItems discards the returned ItemView; the same path EFT uses for items added later).
     /// </summary>
     internal static bool TryDeferGridItemView(GridView? gv, Item? item, ItemUiContext? itemUiContext, IItemOwner? itemOwner)
     {
@@ -3487,6 +3498,7 @@ internal static class ContainersPoolRuntime
         _deferImmediateLeft = 0;
         _lootDeferScope = 0;
         _lootDeferScopeFrame = 0;
+        _lootDeferImmediateLeft = 0;
         _simpleShowDeferArmed = false;
         _containersShowDeferArmed = false;
     }
@@ -3519,6 +3531,7 @@ internal static class ContainersPoolRuntime
             if (_lootDeferScope > 0 && Time.frameCount > _lootDeferScopeFrame + 1)
             {
                 _lootDeferScope = 0;
+                _lootDeferImmediateLeft = 0;
                 _simpleShowDeferArmed = false;
                 _containersShowDeferArmed = false;
             }

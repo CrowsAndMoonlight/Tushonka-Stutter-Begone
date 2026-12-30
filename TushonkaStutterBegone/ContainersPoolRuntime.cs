@@ -1853,8 +1853,11 @@ internal static class ContainersPoolRuntime
                 return;
             }
             var eq = lootItem as InventoryEquipment;
-            if (eq != null && eq.Pointer != IntPtr.Zero && eq.Pointer == _corpseHeldEquipmentKey) return;
-            TeardownHeldCorpseLoot(eq != null ? "other-corpse" : "other-inventory", eq != null);
+            if (eq == null) return; // plain inventory / container loot: keep the held corpse UI intact off-canvas so a later reopen of the same corpse is still instant
+            if (eq.Pointer != IntPtr.Zero && eq.Pointer == _corpseHeldEquipmentKey) return;
+            // A different corpse will reuse the tracked ComplexStashPanel, clone tab and pooled slot views
+            // within a couple of frames: tear the held loot UI down urgently.
+            TeardownHeldCorpseLoot("other-corpse", true);
         }
         catch (Exception ex)
         {
@@ -2071,6 +2074,44 @@ internal static class ContainersPoolRuntime
 
     // ---- Held corpse loot UI (unchanged same-corpse reopen skips the rebuild) ----
 
+    /// <summary>
+    /// True when one of the corpse's searchable container views (rig/pockets/backpack/secure container)
+    /// has a search operation in progress. Vanilla close cancels it through SearchableView.Close ->
+    /// StopSearching; the held-intact close keeps views open, so those closes must not be held.
+    /// </summary>
+    private static bool IsAnyCorpseSearchActive(ComplexStashPanel panel)
+    {
+        try
+        {
+            var dict = panel._containersPanel?._slotViews;
+            if (dict == null) return false;
+            foreach (var pair in dict)
+            {
+                if (pair.Value is not SearchableSlotView ssv) continue;
+                var siv = ssv._searchableItemView;
+                if (siv == null || siv.Pointer == IntPtr.Zero) continue;
+                var sv = siv._searchableView;
+                if (sv == null || sv.Pointer == IntPtr.Zero) continue;
+                var sc = sv._searchController;
+                var item = sv._item;
+                if (sc == null || item == null || item.Pointer == IntPtr.Zero) continue;
+                var ops = sc.SearchOperations;
+                if (ops == null) continue;
+                foreach (var op in ops)
+                {
+                    if (op == null) continue;
+                    var opItem = op.Item;
+                    if (opItem != null && opItem.Pointer == item.Pointer) return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            NoteError("search-active", ex);
+        }
+        return false;
+    }
+
     private static List<string>? CaptureCorpseItemIds(InventoryEquipment? equipment)
     {
         if (equipment == null || equipment.Pointer == IntPtr.Zero) return null;
@@ -2199,7 +2240,7 @@ internal static class ContainersPoolRuntime
             _complexPanelShown = true;
             _complexKeptForTabSwitch = false;
             if (_tabSwitchKeepLoot) _tabSwitchKeepLoot = false;
-            LogOnce("corpse-held-reuse", "corpse: unchanged corpse reopened; held loot UI reused (full rebuild skipped)");
+            LogNote("corpse", $"unchanged corpse reopened; held loot UI reused (full rebuild skipped, f={Time.frameCount})");
         }
         catch (Exception ex)
         {
@@ -2241,7 +2282,7 @@ internal static class ContainersPoolRuntime
                 catch (Exception ex) { NoteError("held-close-ui-" + reason, ex); }
                 try { panel.UnConfigure(); }
                 catch (Exception ex) { NoteError("held-unconfigure-" + reason, ex); }
-                LogNote("corpse", $"held corpse loot torn down ({reason}, urgent={urgent})");
+                LogNote("corpse", $"held corpse loot torn down ({reason}, urgent={urgent}, f={Time.frameCount})");
             }
             else
             {
@@ -2500,9 +2541,11 @@ internal static class ContainersPoolRuntime
             // slot views and their item/grid views all stay shown; refs stay configured because the
             // matching UnConfigure call is skipped). Only ComplexStashPanel.UI is disposed: its disposable
             // unregisters the loot ItemContext from ItemUiContext. An unchanged reopen of the same corpse
-            // then skips the whole rebuild; any other inventory/loot open tears it down (see
-            // TeardownHeldCorpseLoot).
-            if (tab != null && panel._equipmentPanel == tab
+            // then skips the whole rebuild; another corpse tears it down (see TeardownHeldCorpseLoot).
+            // Exception: while a container search is in progress the views must close so vanilla
+            // SearchableView.Close -> StopSearching actually cancels the search.
+            bool searchActive = IsAnyCorpseSearchActive(panel);
+            if (!searchActive && tab != null && panel._equipmentPanel == tab
                 && panel._equipment != null && panel._equipmentContext != null
                 && panel._inventoryController != null && panel._itemUiContext != null
                 && panel._complexPanel != null && panel._containersPanel != null && panel.UI != null)
@@ -2552,6 +2595,14 @@ internal static class ContainersPoolRuntime
             catch (Exception ex) { NoteError("corpse-close-containers", ex); }
             try { panel.UI?.Dispose(); }
             catch (Exception ex) { NoteError("corpse-close-ui", ex); }
+            if (searchActive)
+            {
+                // Tear the pooled slot views down promptly (no idle delay) so the searchable views close
+                // and StopSearching cancels the in-progress search within a couple of frames, like vanilla.
+                _pendingCloseDelayFrames = 0;
+                _urgentCloseUntilFrame = Time.frameCount + 4;
+                LogNote("corpse", $"search in progress at close; held-intact mode skipped so the search stops like vanilla (f={Time.frameCount})");
+            }
             _complexPanelShown = false;
             _complexKeptForTabSwitch = false;
             LogOnce("corpse-tab-keep-close", "corpse: ComplexStashPanel.Close replaced (EquipmentTab clone kept alive, tab hide deferred)");

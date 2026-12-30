@@ -52,6 +52,10 @@ internal static class Diag
         Timed(harmony, statuses, "ItemViewFactory.LoadItemIcon", M(typeof(ItemViewFactory), "LoadItemIcon", 3), nameof(PostLoadItemIcon), 0.10);
         Timed(harmony, statuses, "GridView.SetItemViewPosition", M(typeof(GridView), "SetItemViewPosition", 2), nameof(PostSetItemViewPosition), 0.10);
         Timed(harmony, statuses, "ItemUiContext.CreateSlotItemView", M(typeof(ItemUiContext), "CreateSlotItemView", 5), nameof(PostCreateSlotItemView), 0.15);
+        Timed(harmony, statuses, "ItemView.RefreshIcon", M(typeof(ItemView), "RefreshIcon", 0), nameof(PostRefreshIcon), 0.08);
+        Timed(harmony, statuses, "GridItemView.UpdateStaticInfo", M(typeof(GridItemView), "UpdateStaticInfo", 0), nameof(PostGridUpdateStaticInfo), 0.08);
+        Timed(harmony, statuses, "GridItemView.UpdateInfo", M(typeof(GridItemView), "UpdateInfo", 0), nameof(PostGridUpdateInfo), 0.08);
+        Timed(harmony, statuses, "ItemView.RegisterItemView", M(typeof(ItemView), "RegisterItemView", 0), nameof(PostRegisterItemView), 0.08);
 
         // Canvas rebuild breakdown (PlayerUpdateCanvases).
         Timed(harmony, statuses, "TextMeshProUGUI.Rebuild", M(typeof(TMPro.TextMeshProUGUI), "Rebuild", 1), nameof(PostTmpRebuild), 0.10);
@@ -217,6 +221,10 @@ internal static class Diag
     public static void PostLoadItemIcon(long __state) => LogTimed(__state, nameof(PostLoadItemIcon), "ItemViewFactory.LoadItemIcon");
     public static void PostSetItemViewPosition(long __state) => LogTimed(__state, nameof(PostSetItemViewPosition), "GridView.SetItemViewPosition");
     public static void PostCreateSlotItemView(long __state) => LogTimed(__state, nameof(PostCreateSlotItemView), "ItemUiContext.CreateSlotItemView");
+    public static void PostRefreshIcon(long __state) => LogTimed(__state, nameof(PostRefreshIcon), "ItemView.RefreshIcon");
+    public static void PostGridUpdateStaticInfo(long __state) => LogTimed(__state, nameof(PostGridUpdateStaticInfo), "GridItemView.UpdateStaticInfo");
+    public static void PostGridUpdateInfo(long __state) => LogTimed(__state, nameof(PostGridUpdateInfo), "GridItemView.UpdateInfo");
+    public static void PostRegisterItemView(long __state) => LogTimed(__state, nameof(PostRegisterItemView), "ItemView.RegisterItemView");
     public static void PostTmpRebuild(long __state) => LogTimed(__state, nameof(PostTmpRebuild), "TextMeshProUGUI.Rebuild");
     public static void PostTmpGenerate(long __state) => LogTimed(__state, nameof(PostTmpGenerate), "TextMeshProUGUI.GenerateTextMesh");
     public static void PostLayoutRebuild(long __state) => LogTimed(__state, nameof(PostLayoutRebuild), "LayoutRebuilder.Rebuild");

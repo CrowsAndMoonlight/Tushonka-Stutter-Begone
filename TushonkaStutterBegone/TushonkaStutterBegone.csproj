@@ -127,5 +127,9 @@
       <HintPath>$(SPTRoot)\BepInEx\interop\Sirenix.Serialization.Config.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="Diz.Binding">
+      <HintPath>$(SPTRoot)\BepInEx\interop\Diz.Binding.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 </Project>

@@ -246,6 +246,11 @@ internal static class ContainersPoolRuntime
     // One off-canvas frame with the prewarmed ComplexStashPanel + EquipmentTab clone active so Unity runs
     // their first OnEnable / canvas rebuild during idle prewarm instead of the first corpse open.
     private static int _corpseWarmOffFrame;
+    // Staged corpse prewarm (one small step per quiet frame): 0 instantiate clone, 1 warm owner lookup,
+    // 2 warm grid text, 3 warm name text, 4 warm AddDisposable, 5 one off-canvas activation frame.
+    private static ComplexStashPanel? _corpsePrewarmPanel;
+    private static int _corpsePrewarmStep;
+    private static int _corpsePrewarmStartFrame;
     // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
     // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
     private static bool _complexPanelMoved;
@@ -363,6 +368,9 @@ internal static class ContainersPoolRuntime
         _corpsePrewarmPending = false;
         _corpsePrewarmNextFrame = 0;
         _corpseWarmOffFrame = 0;
+        _corpsePrewarmPanel = null;
+        _corpsePrewarmStep = 0;
+        _corpsePrewarmStartFrame = 0;
         _worldRef = null;
         _gridPrewarmPending = false;
         _gridPrewarmDelay = 0;
@@ -432,6 +440,11 @@ internal static class ContainersPoolRuntime
         _layoutPrewarmRetries = 0;
         _layoutPrewarmTotalMs = 0;
         _layoutPrewarmMaxMs = 0;
+        _corpsePrewarmPending = true;
+        _corpsePrewarmNextFrame = Time.frameCount + PrewarmDelayFrames + 30;
+        _corpsePrewarmStep = 0;
+        _corpsePrewarmPanel = null;
+        _corpsePrewarmStartFrame = Time.frameCount;
     }
 
     internal static void Tick()
@@ -895,86 +908,154 @@ internal static class ContainersPoolRuntime
         }
     }
 
+    private static ComplexStashPanel? FindCorpsePrewarmPanel()
+    {
+        try
+        {
+            var ip = _itemsPanelRef;
+            var p = ip != null && ip.Pointer != IntPtr.Zero && ip.m_CachedPtr != IntPtr.Zero ? ip._complexStashPanel : null;
+            if (p != null && p.Pointer != IntPtr.Zero && p.m_CachedPtr != IntPtr.Zero) return p;
+            var found = UnityEngine.Resources.FindObjectsOfTypeAll<ComplexStashPanel>();
+            if (found != null)
+            {
+                for (int i = 0; i < found.Length; i++)
+                {
+                    var c = found[i];
+                    if (c == null || c.Pointer == IntPtr.Zero || c.m_CachedPtr == IntPtr.Zero) continue;
+                    try
+                    {
+                        if (c.gameObject == null || !c.gameObject.scene.IsValid()) continue;
+                    }
+                    catch { continue; }
+                    if (c._equipmentPanelSource == null || c._lootPanel == null) continue;
+                    return c;
+                }
+            }
+        }
+        catch (Exception ex) { NoteError("corpse-prewarm-find", ex); }
+        return null;
+    }
+
     private static void TickCorpsePrewarm()
     {
         if (!_corpsePrewarmPending) return;
+        // Let the slot-view and layout prewarms finish first so heavy prewarm instantiations never stack.
+        if (_gridPrewarmPending || _prewarmScheduled) return;
         int frame = Time.frameCount;
         if (frame < _corpsePrewarmNextFrame) return;
-        _corpsePrewarmNextFrame = frame + 30;
         try
         {
-            if (_complexPanelKey != IntPtr.Zero) { _corpsePrewarmPending = false; return; }
-            var ip = _itemsPanelRef;
-            if (ip == null || ip.Pointer == IntPtr.Zero || ip.m_CachedPtr == IntPtr.Zero) return;
-            var screen = _screenRef;
-            if (screen == null || !IsScreenAlive(screen)) return;
-            // Only build the clone while the inventory is hidden, so it never lands inside an open frame.
-            if (!_screenMoved && !_screenKept) return;
-            var p = ip._complexStashPanel;
-            if (p == null || p.Pointer == IntPtr.Zero) return;
-            var src = p._equipmentPanelSource;
-            if (src == null || p._lootPanel == null || p._containersPanel == null || p._complexPanel == null)
+            if (_corpsePrewarmStep == 0 && _complexPanelKey != IntPtr.Zero) { _corpsePrewarmPending = false; return; }
+            var p = _corpsePrewarmPanel;
+            if (p == null || p.Pointer == IntPtr.Zero || p.m_CachedPtr == IntPtr.Zero)
             {
-                _corpsePrewarmPending = false;
-                return;
+                p = FindCorpsePrewarmPanel();
+                if (p == null)
+                {
+                    if (frame - _corpsePrewarmStartFrame > 1800) _corpsePrewarmPending = false;
+                    _corpsePrewarmNextFrame = frame + 30;
+                    return;
+                }
+                _corpsePrewarmPanel = p;
             }
-            if (p._equipmentPanel != null)
-            {
-                _corpsePrewarmPending = false;
-                return;
-            }
-            var clone = UnityEngine.Object.Instantiate(src, p._lootPanel, false);
-            if (clone == null) return;
-            try { if (clone.gameObject.activeSelf) clone.gameObject.SetActive(false); } catch { }
-            p._equipmentPanel = clone;
-            _complexPanelKey = p.Pointer;
-            _complexPanelRef = p;
-            _corpseTab = clone;
-            _corpsePrewarmPending = false;
+            // Build/warm only while the inventory is not on screen: either never opened yet in this raid
+            // (its hierarchy is inactive) or the kept raid screen is hidden off-canvas.
+            bool hidden = _screenRef == null || _screenMoved || _screenKept;
+            if (!hidden) return;
+            if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) { _corpsePrewarmNextFrame = frame + 1; return; }
 
-            // Warm the one-time costs that the corpse fast-show path would otherwise pay on the first corpse open
-            // (TMP set_text init on the panel's texts, GetOwner/ContainerName interface dispatch,
-            // LocalizedValue("LOOT"), CompositeDisposable.AddDisposable).
-            try
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            int step = _corpsePrewarmStep;
+            switch (step)
             {
-                var eq = _playerEquipmentRef;
-                if (eq != null)
+                case 0:
                 {
-                    var owner = ContainerExtensions.GetOwner(eq.Parent);
-                    if (owner != null) { var unused = owner.ContainerName; }
+                    if (p._equipmentPanel != null) { _corpsePrewarmPending = false; return; }
+                    var src = p._equipmentPanelSource;
+                    if (src == null || p._lootPanel == null || p._containersPanel == null || p._complexPanel == null)
+                    {
+                        _corpsePrewarmPending = false;
+                        return;
+                    }
+                    var clone = UnityEngine.Object.Instantiate(src, p._lootPanel, false);
+                    if (clone == null) return;
+                    try { if (clone.gameObject.activeSelf) clone.gameObject.SetActive(false); } catch { }
+                    p._equipmentPanel = clone;
+                    _complexPanelKey = p.Pointer;
+                    _complexPanelRef = p;
+                    _corpseTab = clone;
+                    break;
+                }
+                case 1:
+                    try
+                    {
+                        var eq = _playerEquipmentRef;
+                        if (eq == null)
+                        {
+                            var world = _worldRef;
+                            if (world != null && world.Pointer != IntPtr.Zero && world.m_CachedPtr != IntPtr.Zero)
+                            {
+                                var player = world.MainPlayer;
+                                if (player != null && player.Pointer != IntPtr.Zero) eq = player.Equipment;
+                            }
+                        }
+                        if (eq != null)
+                        {
+                            var owner = ContainerExtensions.GetOwner(eq.Parent);
+                            if (owner != null) { var unused = owner.ContainerName; }
+                        }
+                    }
+                    catch (Exception ex) { NoteError("corpse-warm-owner", ex); }
+                    break;
+                case 2:
+                    try
+                    {
+                        var gridText = p._complexGridName;
+                        if (gridText != null) gridText.text = LocalizationManager.Instance.LocalizedValue("LOOT");
+                    }
+                    catch (Exception ex) { NoteError("corpse-warm-gridtext", ex); }
+                    break;
+                case 3:
+                    try
+                    {
+                        var nameText = p._containerName;
+                        if (nameText != null)
+                        {
+                            string orig = nameText.text ?? string.Empty;
+                            nameText.text = orig.Length == 0 ? " " : orig + " ";
+                            nameText.text = orig;
+                        }
+                    }
+                    catch (Exception ex) { NoteError("corpse-warm-nametext", ex); }
+                    break;
+                case 4:
+                    try { p.UI?.AddDisposable(new Action(() => { })); }
+                    catch (Exception ex) { NoteError("corpse-warm-adddisp", ex); }
+                    break;
+                default:
+                {
+                    // Activation warm needs an active hierarchy so the first OnEnable + canvas rebuild really
+                    // process; wait until the kept raid screen is hidden off-canvas (first inventory close).
+                    if (!_screenMoved && !_screenKept) { _corpsePrewarmNextFrame = frame + 10; return; }
+                    try
+                    {
+                        bool activated = false;
+                        if (p.gameObject != null && !p.gameObject.activeSelf) { p.gameObject.SetActive(true); activated = true; }
+                        var tab = _corpseTab;
+                        if (IsAliveTab(tab) && tab!.gameObject != null && !tab.gameObject.activeSelf) { tab.gameObject.SetActive(true); activated = true; }
+                        if (activated) _corpseWarmOffFrame = frame + 1;
+                    }
+                    catch (Exception ex) { NoteError("corpse-warm-activate", ex); }
+                    _corpsePrewarmPending = false;
+                    _corpsePrewarmStep = 0;
+                    LogInfo("prewarm: corpse EquipmentTab clone built and warmed ahead of first corpse open");
+                    return;
                 }
             }
-            catch (Exception ex) { NoteError("corpse-warm-owner", ex); }
-            try
-            {
-                var gridText = p._complexGridName;
-                if (gridText != null) gridText.text = LocalizationManager.Instance.LocalizedValue("LOOT");
-            }
-            catch (Exception ex) { NoteError("corpse-warm-gridtext", ex); }
-            try
-            {
-                var nameText = p._containerName;
-                if (nameText != null)
-                {
-                    string orig = nameText.text ?? string.Empty;
-                    nameText.text = orig.Length == 0 ? " " : orig + " ";
-                    nameText.text = orig;
-                }
-            }
-            catch (Exception ex) { NoteError("corpse-warm-nametext", ex); }
-            try { p.UI?.AddDisposable(new Action(() => { })); }
-            catch (Exception ex) { NoteError("corpse-warm-adddisp", ex); }
-            // Activate the (off-canvas, inventory screen hidden) Complex Loot Panel and the clone tab for one
-            // frame so their first OnEnable + canvas processing happen now instead of on the first corpse open.
-            try
-            {
-                bool activated = false;
-                if (p.gameObject != null && !p.gameObject.activeSelf) { p.gameObject.SetActive(true); activated = true; }
-                if (clone.gameObject != null && !clone.gameObject.activeSelf) { clone.gameObject.SetActive(true); activated = true; }
-                if (activated) _corpseWarmOffFrame = Time.frameCount + 1;
-            }
-            catch (Exception ex) { NoteError("corpse-warm-activate", ex); }
-            LogInfo("prewarm: corpse EquipmentTab clone built ahead of first corpse open");
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            LogNote("timing", $"prewarm: corpse step {step} in {ms:F1}ms");
+            _corpsePrewarmStep++;
+            _corpsePrewarmNextFrame = frame + 2;
         }
         catch (Exception ex)
         {

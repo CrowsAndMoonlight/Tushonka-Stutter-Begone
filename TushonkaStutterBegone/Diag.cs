@@ -99,6 +99,14 @@ internal static class Diag
         Timed(harmony, statuses, "TabGroup.SelectTabInternal", M(typeof(EFT.UI.TabGroup), "SelectTabInternal", -1), nameof(PostSelectTabInternal), 0.15);
         Timed(harmony, statuses, "MainQuestUnreadWarning.Show", M(typeof(EFT.UI.Quests.MainQuestUnreadWarning), "Show", -1), nameof(PostQuestWarningShow), 0.15);
 
+        // Close-frame breakdown (dev diagnostics only).
+        Timed(harmony, statuses, "InventoryController.StopProcesses", M(typeof(InventoryController), "StopProcesses", -1), nameof(PostInvStop), 0.12);
+        Timed(harmony, statuses, "PlayerInventoryController.SetNextProcessLocked", M(typeof(EFT.Player.PlayerInventoryController), "SetNextProcessLocked", -1), nameof(PostSetNextLocked), 0.12);
+        Timed(harmony, statuses, "CameraManager.Blur", M(typeof(EFT.CameraControl.CameraManager), "Blur", -1), nameof(PostCamBlur), 0.12);
+        Timed(harmony, statuses, "RaidBattleUIScreenController.ShowAction", M(typeof(EftBattleUIScreen.RaidBattleUIScreenController), "ShowAction", -1), nameof(PostRaidHudShowAction), 0.12);
+        Timed(harmony, statuses, "RaidBattleUIScreenController.CloseAction", M(typeof(EftBattleUIScreen.RaidBattleUIScreenController), "CloseAction", -1), nameof(PostRaidHudCloseAction), 0.12);
+        Timed(harmony, statuses, "RaidBattleUIScreenController.ShowScreenAsPrevious", M(typeof(EftBattleUIScreen.RaidBattleUIScreenController), "ShowScreenAsPrevious", -1), nameof(PostRaidHudShowAsPrev), 0.12);
+
         var setActive = typeof(GameObject).GetMethod("SetActive", new[] { typeof(bool) });
         if (setActive == null) statuses["diag GameObject.SetActive"] = "target_not_found";
         else
@@ -184,6 +192,12 @@ internal static class Diag
     public static void PostTabDeselect(long __state) => LogTimed(__state, nameof(PostTabDeselect), "Tab.Deselect");
     public static void PostSelectTabInternal(long __state) => LogTimed(__state, nameof(PostSelectTabInternal), "TabGroup.SelectTabInternal");
     public static void PostQuestWarningShow(long __state) => LogTimed(__state, nameof(PostQuestWarningShow), "MainQuestUnreadWarning.Show");
+    public static void PostInvStop(long __state) => LogTimed(__state, nameof(PostInvStop), "InventoryController.StopProcesses");
+    public static void PostSetNextLocked(long __state) => LogTimed(__state, nameof(PostSetNextLocked), "PlayerInventoryController.SetNextProcessLocked");
+    public static void PostCamBlur(long __state) => LogTimed(__state, nameof(PostCamBlur), "CameraManager.Blur");
+    public static void PostRaidHudShowAction(long __state) => LogTimed(__state, nameof(PostRaidHudShowAction), "RaidBattleUIScreenController.ShowAction");
+    public static void PostRaidHudCloseAction(long __state) => LogTimed(__state, nameof(PostRaidHudCloseAction), "RaidBattleUIScreenController.CloseAction");
+    public static void PostRaidHudShowAsPrev(long __state) => LogTimed(__state, nameof(PostRaidHudShowAsPrev), "RaidBattleUIScreenController.ShowScreenAsPrevious");
     public static void PostSearchableItemShow(long __state, CompoundItem compoundItem)
     {
         try

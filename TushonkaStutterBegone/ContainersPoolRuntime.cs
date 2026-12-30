@@ -1504,6 +1504,31 @@ internal static class ContainersPoolRuntime
 #endif
     }
 
+#if TSB_PROFILING
+    private static long _kcStart;
+    private static long _kcStepStart;
+
+    private static void KcBegin()
+    {
+        _kcStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    private static void KcMark(string step)
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double ms = (now - _kcStepStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        _kcStepStart = now;
+        if (ms >= 0.15) LogNote("timing", $"keep-close: {step} in {ms:F2}ms f={Time.frameCount}");
+    }
+
+    private static void KcEnd()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double ms = (now - _kcStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        if (ms >= 0.25) LogNote("timing", $"keep-close: total in {ms:F2}ms f={Time.frameCount}");
+    }
+#endif
+
     /// <summary>Called for every InventoryScreen.Show(controller). Captures the player's inventory identity for raid opens.</summary>
     internal static void NoteRaidController(InventoryScreen.InventoryScreenController? controller)
     {
@@ -2266,20 +2291,35 @@ internal static class ContainersPoolRuntime
     /// </summary>
     internal static bool TryKeepScreenOnClose(InventoryScreen? screen)
     {
+#if TSB_PROFILING
+        _kcStepStart = _kcStart;
+#endif
         bool keep = _keepThisClose;
         _keepThisClose = false;
         if (!_enabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
+#if TSB_PROFILING
+            KcBegin();
+#endif
             // Side effects normally performed by InventoryScreen.Close.
             try { CameraManager.Instance?.Blur(false, 0.5f); } catch (Exception ex) { NoteError("keep-close-blur", ex); }
+#if TSB_PROFILING
+            KcMark("Blur");
+#endif
             try { screen._inventoryController?.StopProcesses(); } catch (Exception ex) { NoteError("keep-close-stop", ex); }
+#if TSB_PROFILING
+            KcMark("StopProcesses");
+#endif
             try
             {
                 if (screen._inventoryController is EFT.Player.PlayerInventoryController pic) pic.SetNextProcessLocked(true);
             }
             catch (Exception ex) { NoteError("keep-close-lock", ex); }
+#if TSB_PROFILING
+            KcMark("SetNextProcessLocked");
+#endif
 
             // Ensure a still-running fade-in cannot leave the kept screen translucent.
             try
@@ -2288,6 +2328,9 @@ internal static class ContainersPoolRuntime
                 if (cg != null && cg.Pointer != IntPtr.Zero && cg.alpha < 0.999f) cg.alpha = 1f;
             }
             catch { }
+#if TSB_PROFILING
+            KcMark("CanvasGroup");
+#endif
 
             try
             {
@@ -2301,6 +2344,9 @@ internal static class ContainersPoolRuntime
                 }
             }
             catch (Exception ex) { NoteError("keep-close-coroutine", ex); }
+#if TSB_PROFILING
+            KcMark("Coroutines");
+#endif
 
             // Hide by moving the screen root off-canvas: no CanvasGroup writes, no SetActive, no
             // Selectable notifications, and the canvas keeps its built geometry.
@@ -2312,6 +2358,10 @@ internal static class ContainersPoolRuntime
                 _screenMoved = true;
             }
             catch (Exception ex) { NoteError("keep-close-move", ex); }
+#if TSB_PROFILING
+            KcMark("Move");
+            KcEnd();
+#endif
 
             _screenKept = true;
             LogOnce("keep-screen-close", "keep-alive: raid InventoryScreen.Close skipped (screen hidden, kept alive)");

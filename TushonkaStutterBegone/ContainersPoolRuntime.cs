@@ -87,7 +87,8 @@ internal static class ContainersPoolRuntime
     // grid) and killed on following quiet frames via ItemView.Kill.
     private static readonly List<ItemView> ParkedKills = new();
     private static GameObject? _parkRoot;
-    private static int _suppressParkedUntilFrame;
+    private static int _parkedRequestFrame;
+    private static int _parkedOpenFrame;
     // > 0 while inside an in-raid container Show (corpse rebuild, container loot, player ContainersPanel,
     // in-raid EquipmentTab.Show): grid/slot item-view creation inside it may be deferred across frames.
     private static int _lootDeferScope;
@@ -103,7 +104,7 @@ internal static class ContainersPoolRuntime
     // item views (across all grids) are spread over the following quiet frames.
     private const int DeferredImmediateViewsPerOpen = 4;
     private const int DeferredItemViewMaxQueue = 160;
-    private const double DeferredItemViewBudgetMs = 1.2;
+    private const double DeferredItemViewBudgetMs = 1.0;
     private const float DeferredItemViewQuietMs = 12.0f;
 
     private struct DeferredItemView
@@ -837,8 +838,9 @@ internal static class ContainersPoolRuntime
                 else if (tpl is BackpackTemplate bt) layout = bt.GridLayoutName;
                 if (string.IsNullOrEmpty(layout)) continue;
                 if (!seen.Add(layout!)) continue;
-                string key = "L:" + layout;
-                if (GridPool.TryGetValue(key, out var pooled) && pooled.Count > 0) continue;
+                // Build a copy for every template layout even if one is already pooled (the player's own
+                // rig/backpack layout pooled by the player prewarm is consumed by the kept player panel and
+                // would otherwise be missing when a corpse uses the same layout).
                 names.Add(layout!);
             }
             _layoutPrewarmNames = names;
@@ -2499,10 +2501,12 @@ internal static class ContainersPoolRuntime
                     FlushCorpseTabHide(reason);
                     _urgentCloseUntilFrame = Time.frameCount + 8;
                     _pendingCloseDelayFrames = 0;
-                    // Do not drain parked item-view kills on the pre-open frames or on the open frame
-                    // itself (the ItemsPanel rebuild happens 2 frames after the request): they resume on
-                    // the following quiet frames so they never add to the open frame.
-                    _suppressParkedUntilFrame = Time.frameCount + 2;
+                    // Do not drain parked item-view kills on the request/teardown frame or on the open frame
+                    // itself (the ItemsPanel rebuild happens 2 frames after the request). They may drain on the
+                    // quiet pre-open frame in between (returning item views to EFT's asset pool before the open)
+                    // and on following quiet frames.
+                    _parkedRequestFrame = Time.frameCount;
+                    _parkedOpenFrame = Time.frameCount + 2;
                 }
                 try { panel._containersPanel?.Close(); }
                 catch (Exception ex) { NoteError("held-close-containers-" + reason, ex); }
@@ -3708,7 +3712,8 @@ internal static class ContainersPoolRuntime
         _simpleShowDeferArmed = false;
         _containersShowDeferArmed = false;
         _equipmentShowDeferArmed = false;
-        _suppressParkedUntilFrame = 0;
+        _parkedRequestFrame = 0;
+        _parkedOpenFrame = 0;
     }
 
     private static bool CreateDeferredItemView(ref DeferredItemView e)
@@ -3772,7 +3777,8 @@ internal static class ContainersPoolRuntime
                 _equipmentShowDeferArmed = false;
             }
             if (!_enabled || (DeferredItemViews.Count == 0 && DeferredSlotIcons.Count == 0 && ParkedKills.Count == 0)) return;
-            if (Time.unscaledDeltaTime * 1000.0 > DeferredItemViewQuietMs) return;
+            bool preOpenParkedFrame = _parkedRequestFrame > 0 && Time.frameCount == _parkedRequestFrame + 1;
+            if (!preOpenParkedFrame && Time.unscaledDeltaTime * 1000.0 > DeferredItemViewQuietMs) return;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             // Slot icons first (equipment/container icons), then deferred grid item views (backpack first),
             // then kills of item views parked during an urgent held-corpse teardown.
@@ -3795,7 +3801,7 @@ internal static class ContainersPoolRuntime
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= DeferredItemViewBudgetMs) return;
             }
-            while (ParkedKills.Count > 0 && Time.frameCount > _suppressParkedUntilFrame)
+            while (ParkedKills.Count > 0 && Time.frameCount != _parkedRequestFrame && Time.frameCount != _parkedOpenFrame)
             {
                 var iv = ParkedKills[0];
                 ParkedKills.RemoveAt(0);

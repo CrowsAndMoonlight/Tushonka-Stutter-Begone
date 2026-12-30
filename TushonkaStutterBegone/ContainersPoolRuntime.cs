@@ -284,10 +284,7 @@ internal static class ContainersPoolRuntime
     private static int _prebuildWarningRetries;
     private static MainQuestUnreadWarning? _prebuiltQuestWarning;
     private static IntPtr _prebuiltQuestWarningKey;
-    // First open: skip the initial Tab.Deselect on the Gear tab (prebuilt during deploy): EFT deselects
-    // the initial Gear tab (closing the just-prebuilt ItemsPanel) and immediately re-selects it.
-    private static bool _skipPrebuiltGearDeselect;
-    private static int _skipPrebuiltGearDeselectFrame;
+    // First-open ItemsPanel.Show scope (Quick Use bar Hide keep-alive) and prebuilt Quick Use bar state.
     private static bool _inItemsPanelShow;
     // Corpse ComplexStashPanel kept active off-canvas between corpses: _complexPanel is moved +100000 px
     // instead of SetActive(false), and its ContainersPanel.Close deactivation is skipped.
@@ -431,8 +428,6 @@ internal static class ContainersPoolRuntime
         _prebuildWarningRetries = 0;
         _prebuiltQuestWarning = null;
         _prebuiltQuestWarningKey = IntPtr.Zero;
-        _skipPrebuiltGearDeselect = false;
-        _skipPrebuiltGearDeselectFrame = 0;
         _inItemsPanelShow = false;
         _worldRef = null;
         _gridPrewarmPending = false;
@@ -517,8 +512,6 @@ internal static class ContainersPoolRuntime
         if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
             _fakeInactiveItemsPanel = IntPtr.Zero;
         if (_inItemsPanelShow && Time.frameCount > _fakeInactiveFrame + 1) _inItemsPanelShow = false;
-        if (_skipPrebuiltGearDeselect && Time.frameCount > _skipPrebuiltGearDeselectFrame + 2)
-            _skipPrebuiltGearDeselect = false;
         // Safety: a Gear <-> Health keep-loot window spans the synchronous tab switch (plus async
         // UpdateEquipment yields inside ItemsPanel.Show).
         if (_tabSwitchKeepLoot && Time.frameCount - _tabSwitchKeepLootFrame > 5)
@@ -1335,7 +1328,7 @@ internal static class ContainersPoolRuntime
             }
         }
         catch { }
-        LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment finished in {ms:F0}ms (sync {_playerPrebuildFirstFrameMs:F1}ms; equipment={eqOpen} containers={contOpen}; deferred={DeferredItemViews.Count}/{DeferredSlotIcons.Count})");
+        LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment finished in {ms:F0}ms (sync {_playerPrebuildFirstFrameMs:F1}ms; equipment={eqOpen} containers={contOpen} quick={_quickShown}; deferred={DeferredItemViews.Count}/{DeferredSlotIcons.Count})");
     }
 
     internal static void NoteFirstOpenContext(ItemContext? itemContext)
@@ -1343,34 +1336,9 @@ internal static class ContainersPoolRuntime
         if (!_enabled || itemContext == null || itemContext.Pointer == IntPtr.Zero) return;
         try
         {
-            if (_playerPrebuildState == 3 && _playerPrebuildPanelsReady && !_playerPrebuildInterrupted)
-            {
-                _skipPrebuiltGearDeselect = true;
-                _skipPrebuiltGearDeselectFrame = Time.frameCount;
-            }
             LogOnce("first-open-ctx", $"prebuild: first open context {itemContext.GetType().Name} viewType={(int)itemContext.ViewType} (prebuild used Inventory={(int)EItemViewType.Inventory}, panelsReady={_playerPrebuildPanelsReady}, state={_playerPrebuildState})");
         }
         catch { }
-    }
-
-    internal static bool TrySkipPrebuiltGearDeselect(Tab? tab, out Il2CppSystem.Threading.Tasks.Task<bool>? completed)
-    {
-        completed = null;
-        if (!_enabled || !_skipPrebuiltGearDeselect) return false;
-        try
-        {
-            if (_screenKey == IntPtr.Zero || !IsTrackedRaidScreenAlive()) return false;
-            if (!_playerPrebuildPanelsReady || _playerPrebuildInterrupted) return false;
-            _skipPrebuiltGearDeselect = false;
-            completed = Il2CppSystem.Threading.Tasks.Task.FromResult(true);
-            LogOnce("prebuild-deselect-skip", "prebuild: initial Gear Tab.Deselect skipped (prebuilt ItemsPanel kept shown for immediate re-select)");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            NoteError("prebuild-deselect-skip", ex);
-            return false;
-        }
     }
 
     internal static void BeginItemsPanelShowScope()
@@ -1609,17 +1577,17 @@ internal static class ContainersPoolRuntime
                 _tabSwitchKeepLoot = false;
                 _complexKeptForTabSwitch = false;
                 _simpleKeptForTabSwitch = false;
-                _quickShown = false;
-                _quickKept = false;
-                _hudQuickKept = false;
-                _hudQuickMoved = false;
-                _hudQuickRef = null;
                 if (!(_playerPrebuildState == 3 && _playerPrebuildPanelsReady && !_playerPrebuildInterrupted))
                 {
+                    _quickShown = false;
                     _healthParamsKey = IntPtr.Zero;
                     _healthParamsAlive = false;
                     _healthParamsMoved = false;
                 }
+                _quickKept = false;
+                _hudQuickKept = false;
+                _hudQuickMoved = false;
+                _hudQuickRef = null;
                 _healthPanelKey = IntPtr.Zero;
                 _healthPanelAlive = false;
                 _healthPanelMoved = false;

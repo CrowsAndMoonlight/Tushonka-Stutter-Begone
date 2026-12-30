@@ -271,10 +271,6 @@ public sealed class Plugin : BasePlugin
             prefix: nameof(Patches.QuestWarningClosePrefix),
             useDefaultFinalizer: false);
 
-        TryPatch(harmony, statuses, "Tab.Deselect",
-            AccessTools.Method(typeof(Tab), "Deselect"),
-            prefix: nameof(Patches.TabDeselectPrefix),
-            useDefaultFinalizer: false);
 
         var getActiveSelfTarget = typeof(GameObject).GetMethod("get_activeSelf", Type.EmptyTypes);
         TryPatch(harmony, statuses, "GameObject.get_activeSelf",

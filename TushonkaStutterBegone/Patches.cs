@@ -291,19 +291,6 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.NoteError("quest-warning-close", ex); return true; }
     }
 
-    internal static bool TabDeselectPrefix(Tab __instance, ref Il2CppSystem.Threading.Tasks.Task<bool> __result)
-    {
-        try
-        {
-            if (ContainersPoolRuntime.TrySkipPrebuiltGearDeselect(__instance, out var completed) && completed != null)
-            {
-                __result = completed;
-                return false;
-            }
-        }
-        catch (Exception ex) { ContainersPoolRuntime.NoteError("tab-deselect", ex); }
-        return true;
-    }
 
     internal static bool UiElementClosePrefix(UIElement __instance)
     {

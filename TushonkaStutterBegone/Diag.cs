@@ -27,14 +27,26 @@ internal static class Diag
         Timed(harmony, statuses, "ContainersPanel.Close", M(typeof(ContainersPanel), "Close", 0), nameof(PostContainersClose));
 
         // Inner content pipeline (corpse containers / EquipmentTab / loot grid).
+        Timed(harmony, statuses, "SearchableSlotView.Show", M(typeof(SearchableSlotView), "Show", 7), nameof(PostSearchableSlotShow), 0.2);
+        Timed(harmony, statuses, "SearchableSlotView.ShowContent", M(typeof(SearchableSlotView), "ShowContent", 1), nameof(PostSearchableSlotContent), 0.2);
         Timed(harmony, statuses, "SearchableItemView.Show", M(typeof(SearchableItemView), "Show", 5), nameof(PostSearchableItemShow), 0.2);
+        Timed(harmony, statuses, "SearchableItemView.ShowContents", M(typeof(SearchableItemView), "ShowContents", 0), nameof(PostSearchableShowContents), 0.2);
+        Timed(harmony, statuses, "SearchableItemView.ShowGrids", M(typeof(SearchableItemView), "ShowGrids", 0), nameof(PostSearchableShowGrids), 0.2);
+        Timed(harmony, statuses, "SearchableItemView.HideContents", M(typeof(SearchableItemView), "HideContents", 0), nameof(PostSearchableHideContents), 0.2);
+        Timed(harmony, statuses, "SearchableItemView.Close", M(typeof(SearchableItemView), "Close", 0), nameof(PostSearchableClose), 0.2);
         Timed(harmony, statuses, "ContainedGridsView.CreateGrids", M(typeof(ContainedGridsView), "CreateGrids", 2), nameof(PostCreateGrids), 0.2);
-        Timed(harmony, statuses, "ContainedGridsView.Show", M(typeof(ContainedGridsView), "Show", 6), nameof(PostContainedGridsShow), 0.2);
+        Timed(harmony, statuses, "ContainedGridsView.Show(6)", M(typeof(ContainedGridsView), "Show", 6), nameof(PostContainedGridsShow), 0.2);
+        Timed(harmony, statuses, "ContainedGridsView.Show(8)", M(typeof(ContainedGridsView), "Show", 8), nameof(PostContainedGridsShow8), 0.2);
         Timed(harmony, statuses, "TemplatedGridsView.Show", M(typeof(TemplatedGridsView), "Show", 6), nameof(PostTemplatedGridsShow), 0.2);
+        Timed(harmony, statuses, "GeneratedGridsView.Show", M(typeof(GeneratedGridsView), "Show", 6), nameof(PostGeneratedGridsShow), 0.2);
         Timed(harmony, statuses, "GridView.Show", M(typeof(GridView), "Show", 6), nameof(PostGridViewShow), 0.2);
+        Timed(harmony, statuses, "GridView.PrepareItems", M(typeof(GridView), "PrepareItems", 0), nameof(PostGridPrepareItems), 0.15);
+        Timed(harmony, statuses, "GridView.CreateItemView", M(typeof(GridView), "CreateItemView", 4), nameof(PostGridCreateItemView), 0.15);
+        Timed(harmony, statuses, "GridView.Close", M(typeof(GridView), "Close", 0), nameof(PostGridClose), 0.2);
         Timed(harmony, statuses, "SearchableView.Show", M(typeof(SearchableView), "Show", 2), nameof(PostSearchableViewShow), 0.2);
         Timed(harmony, statuses, "SearchableSlotView.CreateSlots", M(typeof(SearchableSlotView), "CreateSlots", 1), nameof(PostCreateSlots), 0.2);
         Timed(harmony, statuses, "SlotView.Show", M(typeof(SlotView), "Show", 7), nameof(PostSlotViewShow), 0.2);
+        Timed(harmony, statuses, "SlotView.Close", M(typeof(SlotView), "Close", 0), nameof(PostSlotViewClose), 0.2);
         Timed(harmony, statuses, "SlotView.CreateItemViewKernel", M(typeof(SlotView), "CreateItemViewKernel", 2), nameof(PostSlotKernel), 0.15);
         Timed(harmony, statuses, "SlotView.CreateItemView", M(typeof(SlotView), "CreateItemView", 2), nameof(PostSlotCreateItemView), 0.15);
         Timed(harmony, statuses, "SlotView.SetSlotGraphics", M(typeof(SlotView), "SetSlotGraphics", 2), nameof(PostSlotGraphics), 0.10);
@@ -146,10 +158,44 @@ internal static class Diag
         }
         catch { }
     }
+    public static void PostSearchableSlotShow(long __state, Slot slot)
+    {
+        try
+        {
+            double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+            if (ms < 0.2) return;
+            string sid = "?";
+            string item = "empty";
+            try { if (slot != null) { sid = slot.ID ?? "?"; var it = slot.ContainedItem; if (it != null) item = it.StringTemplateId ?? "?"; } } catch { }
+            ContainersPoolRuntime.LogNote("timing", $"SearchableSlotView.Show= {ms:F2}ms f={Time.frameCount} slot={sid} item={item}");
+        }
+        catch { }
+    }
+    public static void PostSearchableSlotContent(long __state, Item item)
+    {
+        try
+        {
+            double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+            if (ms < 0.2) return;
+            string id = "?";
+            try { if (item != null) id = item.StringTemplateId ?? "?"; } catch { }
+            ContainersPoolRuntime.LogNote("timing", $"SearchableSlotView.ShowContent= {ms:F2}ms f={Time.frameCount} item={id}");
+        }
+        catch { }
+    }
+    public static void PostSearchableShowContents(long __state) => LogTimed(__state, nameof(PostSearchableShowContents), "SearchableItemView.ShowContents");
+    public static void PostSearchableShowGrids(long __state) => LogTimed(__state, nameof(PostSearchableShowGrids), "SearchableItemView.ShowGrids");
+    public static void PostSearchableHideContents(long __state) => LogTimed(__state, nameof(PostSearchableHideContents), "SearchableItemView.HideContents");
+    public static void PostSearchableClose(long __state) => LogTimed(__state, nameof(PostSearchableClose), "SearchableItemView.Close");
     public static void PostCreateGrids(long __state) => LogTimed(__state, nameof(PostCreateGrids), "ContainedGridsView.CreateGrids");
-    public static void PostContainedGridsShow(long __state) => LogTimed(__state, nameof(PostContainedGridsShow), "ContainedGridsView.Show");
+    public static void PostContainedGridsShow(long __state) => LogTimed(__state, nameof(PostContainedGridsShow), "ContainedGridsView.Show(6)");
+    public static void PostContainedGridsShow8(long __state) => LogTimed(__state, nameof(PostContainedGridsShow8), "ContainedGridsView.Show(8)");
     public static void PostTemplatedGridsShow(long __state) => LogTimed(__state, nameof(PostTemplatedGridsShow), "TemplatedGridsView.Show");
+    public static void PostGeneratedGridsShow(long __state) => LogTimed(__state, nameof(PostGeneratedGridsShow), "GeneratedGridsView.Show");
     public static void PostGridViewShow(long __state) => LogTimed(__state, nameof(PostGridViewShow), "GridView.Show");
+    public static void PostGridPrepareItems(long __state) => LogTimed(__state, nameof(PostGridPrepareItems), "GridView.PrepareItems");
+    public static void PostGridCreateItemView(long __state) => LogTimed(__state, nameof(PostGridCreateItemView), "GridView.CreateItemView");
+    public static void PostGridClose(long __state) => LogTimed(__state, nameof(PostGridClose), "GridView.Close");
     public static void PostSearchableViewShow(long __state) => LogTimed(__state, nameof(PostSearchableViewShow), "SearchableView.Show");
     public static void PostCreateSlots(long __state) => LogTimed(__state, nameof(PostCreateSlots), "SearchableSlotView.CreateSlots");
     public static void PostSlotViewShow(long __state, Slot slot)
@@ -165,6 +211,7 @@ internal static class Diag
         }
         catch { }
     }
+    public static void PostSlotViewClose(long __state) => LogTimed(__state, nameof(PostSlotViewClose), "SlotView.Close");
     public static void PostCanvasUpdate(long __state) => LogTimed(__state, nameof(PostCanvasUpdate), "Canvas.PerformUpdate");
     public static void PostSlotKernel(long __state) => Log(__state, "SlotView.CreateItemViewKernel", 0.15);
     public static void PostSlotCreateItemView(long __state) => Log(__state, "SlotView.CreateItemView", 0.15);

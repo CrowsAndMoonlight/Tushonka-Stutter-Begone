@@ -23,9 +23,9 @@ public sealed class Plugin : BasePlugin
     public const string PluginGuid = "com.crowsandmoonlight.tushonkastutterbegone";
     public const string PluginName = "Tushonka-Stutter-Begone";
 #if TSB_PROFILING
-    public const string PluginVersion = "1.8.0-dev";
+    public const string PluginVersion = "1.9.0-dev";
 #else
-    public const string PluginVersion = "1.8.0";
+    public const string PluginVersion = "1.9.0";
 #endif
 
     public override void Load()

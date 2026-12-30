@@ -298,6 +298,7 @@ internal static class Diag
     public static void PostCloseAllWindows(long __state) => Log(__state, "ItemUiContext.CloseAllWindows", 0.25);
 
     private static int _saFrame = -1;
+    private static int _saLoggedFrame = -1;
     private static double _saFrameMs;
 
     public static void PostSetActive(long __state, GameObject __instance, bool value)
@@ -356,8 +357,12 @@ internal static class Diag
     {
         try
         {
-            if (_saFrame >= 0 && _saFrame != Time.frameCount && _saFrameMs >= 1.0)
-                ContainersPoolRuntime.LogNote("timing", $"GameObject.SetActive total= {_saFrameMs:F2}ms f={_saFrame}");
+            if (_saFrame > _saLoggedFrame && _saFrame != Time.frameCount)
+            {
+                _saLoggedFrame = _saFrame;
+                if (_saFrameMs >= 1.0)
+                    ContainersPoolRuntime.LogNote("timing", $"GameObject.SetActive total= {_saFrameMs:F2}ms f={_saFrame}");
+            }
             if (_asWindowFrames >= 300)
             {
                 ContainersPoolRuntime.LogNote("timing", $"get_activeSelf stats: calls/frame avg={_asWindowCalls / (double)_asWindowFrames:F1} max={_asMaxFrameCalls} time/frame avg={_asWindowMs / _asWindowFrames:F3}ms total={_asWindowMs:F2}ms over {_asWindowFrames} frames");

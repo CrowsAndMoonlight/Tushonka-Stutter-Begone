@@ -24,44 +24,6 @@ internal static class HudKeepAliveRuntime
     private static bool _hudMoved;
     private static Vector3 _hudHomeLocalPos;
     private static CanvasGroup? _hudCanvasGroup;
-    private static int _prewarmAttempts;
-
-    internal static bool Tracked => _hudKey != IntPtr.Zero;
-
-    /// <summary>
-    /// Finds the active raid HUD root during deploy so HUD children (QuickAccessPanel) are recognized
-    /// from the very first inventory open (otherwise the first open/close miss the QuickAccess keep).
-    /// </summary>
-    internal static void PrewarmTrackHud()
-    {
-        if (!_enabled || _hudKey != IntPtr.Zero || !RaidWorldAlive()) return;
-        try
-        {
-            if (_prewarmAttempts++ % 30 != 0) return;
-            var all = Resources.FindObjectsOfTypeAll<EftBattleUIScreen>();
-            if (all == null) return;
-            for (int i = 0; i < all.Length; i++)
-            {
-                var s = all[i];
-                if (s == null || s.Pointer == IntPtr.Zero || s.m_CachedPtr == IntPtr.Zero) continue;
-                try
-                {
-                    if (s.gameObject == null || !s.gameObject.scene.IsValid()) continue;
-                    if (!s.gameObject.activeInHierarchy) continue;
-                }
-                catch { continue; }
-                _hudKey = s.Pointer;
-                _hudRef = s;
-                _hudCanvasGroup = null;
-                ContainersPoolRuntime.LogOnce("hud-prewarm-track", "keep-alive: tracked raid HUD root from scene at deploy");
-                return;
-            }
-        }
-        catch (Exception ex)
-        {
-            ContainersPoolRuntime.NoteError("hud-prewarm", ex);
-        }
-    }
 
     internal static void Initialize(bool enabled)
     {
@@ -77,7 +39,6 @@ internal static class HudKeepAliveRuntime
         _hudMoved = false;
         _hudHomeLocalPos = default;
         _hudCanvasGroup = null;
-        _prewarmAttempts = 0;
     }
 
     /// <summary>True when the component belongs to the tracked raid HUD root hierarchy.</summary>

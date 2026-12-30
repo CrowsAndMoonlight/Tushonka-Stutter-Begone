@@ -215,7 +215,6 @@ internal static class ContainersPoolRuntime
     private static int _quickKeptFrame;
     // HUD screen's separate QuickAccessPanel: hidden off-canvas (instead of Hide + AnimatedHide) while the
     // inventory is open, restored + Show skipped when the inventory closes.
-    private static bool _hudQuickKept;
     private static bool _hudQuickMoved;
     private static Vector3 _hudQuickHomePos;
     private static InventoryScreenQuickAccessPanel? _hudQuickRef;
@@ -345,7 +344,6 @@ internal static class ContainersPoolRuntime
         _quickShown = false;
         _quickKept = false;
         _quickKeptFrame = 0;
-        _hudQuickKept = false;
         _hudQuickMoved = false;
         _hudQuickHomePos = default;
         _hudQuickRef = null;
@@ -1077,7 +1075,6 @@ internal static class ContainersPoolRuntime
             if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
             if (PendingClose.Count > 0 || DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0 || ParkedKills.Count > 0) return;
             if (Time.frameCount <= _urgentCloseUntilFrame) return;
-            if (!HudKeepAliveRuntime.Tracked) HudKeepAliveRuntime.PrewarmTrackHud();
             TryStartPlayerPrebuild();
             return;
         }
@@ -1636,7 +1633,6 @@ internal static class ContainersPoolRuntime
                     _healthParamsMoved = false;
                 }
                 _quickKept = false;
-                _hudQuickKept = false;
                 _hudQuickMoved = false;
                 _hudQuickRef = null;
                 _healthPanelKey = IntPtr.Zero;
@@ -1993,7 +1989,6 @@ internal static class ContainersPoolRuntime
             if (q == null || q.Pointer == IntPtr.Zero || q.m_CachedPtr == IntPtr.Zero)
             {
                 _hudQuickMoved = false;
-                _hudQuickKept = false;
                 _hudQuickRef = null;
                 return;
             }
@@ -2023,19 +2018,9 @@ internal static class ContainersPoolRuntime
                 LogOnce("quick-keep-show", "keep-alive: QuickAccessPanel.Show skipped (panel already shown & kept)");
                 return true;
             }
-            if (IsHudQuickPanel(qp))
-            {
-                if (!_hudQuickKept) return false;
-                _hudQuickKept = false;
-                if (_hudQuickMoved)
-                {
-                    try { qp.transform.localPosition = _hudQuickHomePos; }
-                    catch (Exception ex) { NoteError("hud-quick-show-move", ex); }
-                    _hudQuickMoved = false;
-                }
-                LogOnce("hud-quick-keep-show", "keep-alive: HUD QuickAccessPanel.Show skipped (restored on-canvas)");
-                return true;
-            }
+            // HUD QuickAccessPanel: never skip Show. Vanilla Show does ShowGameObject + view/selector
+            // setup; skipping it leaves the HUD Quick Use bar invisible after closing the inventory.
+            if (IsHudQuickPanel(qp)) return false;
             return false;
         }
         catch (Exception ex)
@@ -2058,7 +2043,6 @@ internal static class ContainersPoolRuntime
             }
             if (IsHudQuickPanel(qp))
             {
-                _hudQuickKept = false;
                 _hudQuickMoved = false;
                 _hudQuickRef = null;
             }
@@ -2091,28 +2075,9 @@ internal static class ContainersPoolRuntime
                 _quickKept = false;
                 return false;
             }
-            if (IsHudQuickPanel(qp))
-            {
-                if (!_hudQuickMoved)
-                {
-                    try
-                    {
-                        var tr = qp.transform;
-                        _hudQuickHomePos = tr.localPosition;
-                        tr.localPosition = _hudQuickHomePos + new Vector3(100000f, 0f, 0f);
-                        _hudQuickMoved = true;
-                        _hudQuickRef = qp;
-                    }
-                    catch (Exception ex)
-                    {
-                        NoteError("hud-quick-hide-move", ex);
-                        return false;
-                    }
-                }
-                _hudQuickKept = true;
-                LogOnce("hud-quick-keep-hide", "keep-alive: HUD QuickAccessPanel hidden off-canvas instead of Hide");
-                return true;
-            }
+            // HUD QuickAccessPanel: let vanilla Hide/AnimatedHide/Show run. Skipping the HUD Show left the
+            // bar invisible after closing the inventory; the ~1 ms Hide/Show cost is not worth that.
+            if (IsHudQuickPanel(qp)) return false;
             return false;
         }
         catch (Exception ex)
@@ -2127,12 +2092,7 @@ internal static class ContainersPoolRuntime
         if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
         try
         {
-            if (IsHudQuickPanel(qp))
-            {
-                // AnimatedHide(0) follows Hide in BattleUIScreen.UpdatePanelsVisibility(false): skip it while parked.
-                if (_hudQuickKept) return true;
-                return false;
-            }
+            if (IsHudQuickPanel(qp)) return false;
             if (IsTrackedQuickPanel(qp))
             {
                 _quickShown = false;

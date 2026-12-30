@@ -218,6 +218,7 @@ internal static class Patches
         {
             if (inRaid && ContainersPoolRuntime.TrySkipPlayerContainersShow(__instance, parentContext, equipment, inventoryController, skills, insurance))
                 return false;
+            if (inRaid) ContainersPoolRuntime.OnContainersShowEnter();
         }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("containers-show", ex); }
         return true;
@@ -225,6 +226,8 @@ internal static class Patches
 
     internal static void ContainersShowPostfix(ContainersPanel __instance)
     {
+        try { ContainersPoolRuntime.ExitContainersShowDefer(); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("containers-show-defer", ex); }
         try { ContainersPoolRuntime.FixPocketsAfterShow(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("containers-show-postfix", ex); }
     }
@@ -392,12 +395,19 @@ internal static class Patches
 
     internal static bool SimpleStashShowPrefix(SimpleStashPanel __instance, CompoundItem item)
     {
-        try { return !ContainersPoolRuntime.TrySkipSimpleStashShow(__instance, item); }
+        try
+        {
+            if (ContainersPoolRuntime.TrySkipSimpleStashShow(__instance, item)) return false;
+            ContainersPoolRuntime.OnSimpleStashShowEnter();
+            return true;
+        }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("simple-show", ex); return true; }
     }
 
     internal static void SimpleStashShowPostfix(SimpleStashPanel __instance, CompoundItem item)
     {
+        try { ContainersPoolRuntime.ExitSimpleStashShowDefer(); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("simple-show-defer", ex); }
         try { ContainersPoolRuntime.OnSimpleStashShowFinished(__instance, item); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError("simple-show-post", ex); }
     }

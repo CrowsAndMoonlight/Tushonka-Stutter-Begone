@@ -75,7 +75,12 @@ internal static class ContainersPoolRuntime
     // uses for items added to an open grid) in small time-budgeted batches on the following quiet frames.
     private static readonly List<DeferredItemView> DeferredItemViews = new();
     private static bool _gridDeferOk;
-    private static bool _corpseRebuildDefer;
+    // > 0 while inside an in-raid container Show (corpse rebuild, container loot, player ContainersPanel):
+    // grid item-view creation inside it may be deferred across the following quiet frames.
+    private static int _lootDeferScope;
+    private static int _lootDeferScopeFrame;
+    private static bool _simpleShowDeferArmed;
+    private static bool _containersShowDeferArmed;
     private static IntPtr _deferWindowGridKey;
     private static int _deferWindowFrame;
     private static int _deferImmediateLeft;
@@ -2483,9 +2488,9 @@ internal static class ContainersPoolRuntime
             panel._containerName.text = owner.ContainerName;
             panel._containerNamePanel.SetActive(!ReferenceEquals(owner, inventoryController));
             panel._complexPanel.SetActive(true);
-            _corpseRebuildDefer = true;
+            EnterLootDeferScope();
             try { panel._containersPanel.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true); }
-            finally { _corpseRebuildDefer = false; }
+            finally { ExitLootDeferScope(); }
             tab!.transform.SetAsFirstSibling();
             tab.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);
             itemUiContext.RegisterView(panel._equipmentContext);
@@ -3353,13 +3358,54 @@ internal static class ContainersPoolRuntime
         _gridDeferOk = enabled;
     }
 
+    internal static void EnterLootDeferScope()
+    {
+        _lootDeferScope++;
+        _lootDeferScopeFrame = Time.frameCount;
+    }
+
+    internal static void ExitLootDeferScope()
+    {
+        if (_lootDeferScope > 0) _lootDeferScope--;
+    }
+
+    /// <summary>Called from the SimpleStashPanel.Show prefix when the original Show will run in raid.</summary>
+    internal static void OnSimpleStashShowEnter()
+    {
+        if (!_enabled || !_gridDeferOk || !IsTrackedRaidScreenAlive() || _simpleShowDeferArmed) return;
+        _simpleShowDeferArmed = true;
+        EnterLootDeferScope();
+    }
+
+    internal static void ExitSimpleStashShowDefer()
+    {
+        if (!_simpleShowDeferArmed) return;
+        _simpleShowDeferArmed = false;
+        ExitLootDeferScope();
+    }
+
+    /// <summary>Called from the ContainersPanel.Show prefix when the original Show will run in raid.</summary>
+    internal static void OnContainersShowEnter()
+    {
+        if (!_enabled || !_gridDeferOk || !IsTrackedRaidScreenAlive() || _containersShowDeferArmed) return;
+        _containersShowDeferArmed = true;
+        EnterLootDeferScope();
+    }
+
+    internal static void ExitContainersShowDefer()
+    {
+        if (!_containersShowDeferArmed) return;
+        _containersShowDeferArmed = false;
+        ExitLootDeferScope();
+    }
+
     internal static void OnGridViewShowEnter(GridView? gv, Grid? grid, bool magnify)
     {
         if (!_enabled || !_gridDeferOk || gv == null || gv.Pointer == IntPtr.Zero) return;
         try
         {
             CancelDeferredItemViewsForGrid(gv.Pointer);
-            if (!_corpseRebuildDefer || magnify) return;
+            if (_lootDeferScope <= 0 || magnify) return;
             var coll = grid?.ItemCollection;
             int count = 0;
             try { if (coll != null) count = coll.Count; } catch { }
@@ -3439,7 +3485,10 @@ internal static class ContainersPoolRuntime
         _deferWindowGridKey = IntPtr.Zero;
         _deferWindowFrame = 0;
         _deferImmediateLeft = 0;
-        _corpseRebuildDefer = false;
+        _lootDeferScope = 0;
+        _lootDeferScopeFrame = 0;
+        _simpleShowDeferArmed = false;
+        _containersShowDeferArmed = false;
     }
 
     private static bool CreateDeferredItemView(ref DeferredItemView e)
@@ -3463,9 +3512,16 @@ internal static class ContainersPoolRuntime
     {
         try
         {
-            // Safety: a deferral window only spans one synchronous GridView.Show call.
+            // Safety: a deferral window only spans one synchronous GridView.Show call, and a defer scope
+            // only spans one synchronous container Show call.
             if (_deferWindowGridKey != IntPtr.Zero && Time.frameCount > _deferWindowFrame + 1)
                 _deferWindowGridKey = IntPtr.Zero;
+            if (_lootDeferScope > 0 && Time.frameCount > _lootDeferScopeFrame + 1)
+            {
+                _lootDeferScope = 0;
+                _simpleShowDeferArmed = false;
+                _containersShowDeferArmed = false;
+            }
             if (!_enabled || DeferredItemViews.Count == 0) return;
             if (Time.unscaledDeltaTime * 1000.0 > DeferredItemViewQuietMs) return;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();

@@ -230,11 +230,13 @@ internal static class Patches
     internal static bool ContainersShowPrefix(ContainersPanel __instance, ItemContext parentContext, InventoryEquipment equipment, InventoryController inventoryController, SkillManager skills, InsuranceCompany insurance, bool inRaid, out bool __state)
     {
         __state = false;
+        KeycardPouchCompat.ResetForContainersShow();
         try
         {
             if (inRaid && ContainersPoolRuntime.TrySkipPlayerContainersShow(__instance, parentContext, equipment, inventoryController, skills, insurance))
             {
                 __state = true; // skipped by TSB's own keep-alive prefix
+                KeycardPouchCompat.NoteContainersShowSkipped();
                 return false;
             }
             if (inRaid) ContainersPoolRuntime.OnContainersShowEnter();
@@ -256,11 +258,20 @@ internal static class Patches
 
     internal static bool ContainersClosePrefix(ContainersPanel __instance)
     {
+        KeycardPouchCompat.ResetForContainersClose();
         try
         {
-            if (ContainersPoolRuntime.TryKeepPlayerContainersOnClose(__instance)) return false;
+            if (ContainersPoolRuntime.TryKeepPlayerContainersOnClose(__instance))
+            {
+                KeycardPouchCompat.NoteContainersCloseSkipped();
+                return false;
+            }
             ContainersPoolRuntime.ReclaimNonPlayerContainers(__instance, "panel-close");
-            if (ContainersPoolRuntime.TryKeepCorpseContainersActive(__instance)) return false;
+            if (ContainersPoolRuntime.TryKeepCorpseContainersActive(__instance))
+            {
+                KeycardPouchCompat.NoteContainersCloseSkipped();
+                return false;
+            }
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("containers-close", ex); }
         return true;

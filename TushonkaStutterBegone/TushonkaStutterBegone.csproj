@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TushonkaStutterBegone</AssemblyName>
     <RootNamespace>TushonkaStutterBegone</RootNamespace>
-    <VersionPrefix>2.0.0</VersionPrefix>
+    <VersionPrefix>2.1.0</VersionPrefix>
     <Version Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)-dev</Version>
     <Version Condition="'$(Diagnostic)' == 'true'">$(VersionPrefix)-diag</Version>
     <Version Condition="'$(Profiling)' != 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)</Version>

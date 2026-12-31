@@ -112,11 +112,21 @@ internal static class CompatGuard
         if (TargetSet.Add(target)) Targets.Add(target);
     }
 
-    internal static bool Allows(Feature feature) => (_blocked & feature) == 0;
+    internal static bool Allows(Feature feature)
+    {
+        if ((_blocked & feature) != 0) return false;
+        if ((KeycardPouchCompat.FoldFeatures & feature) != 0) return false;
+        if ((LootRadiusCompat.FoldFeatures & feature) != 0) return false;
+        return true;
+    }
 
-    internal static bool KeepAliveAllowed => (_blocked & Feature.KeepAlive) == 0;
+    internal static bool KeepAliveAllowed => Allows(Feature.KeepAlive);
 
-    internal static string DescribeBlocked() => _blocked == Feature.None ? "none" : FoldNames(_blocked);
+    internal static string DescribeBlocked()
+    {
+        var mask = _blocked | KeycardPouchCompat.FoldFeatures | LootRadiusCompat.FoldFeatures;
+        return mask == Feature.None ? "none" : FoldNames(mask);
+    }
 
     /// <summary>Called once per frame from ContainersPoolRuntime.Tick after the compat shims were applied.</summary>
     internal static void Tick()
@@ -289,7 +299,8 @@ internal static class CompatGuard
         return owner == Plugin.PluginGuid
             || owner == Plugin.PluginGuid + ".dynamicmaps"
             || owner == Plugin.PluginGuid + ".healthyinventory"
-            || owner == Plugin.PluginGuid + ".livegearpreview";
+            || owner == Plugin.PluginGuid + ".livegearpreview"
+            || owner == Plugin.PluginGuid + ".keycardpouch";
     }
 
     private static string? PatchAssembly(Patch patch)
@@ -319,6 +330,8 @@ internal static class CompatGuard
             if (string.Equals(asm, "HealthyInventory", StringComparison.OrdinalIgnoreCase)) return HealthyInventoryCompat.KnownActive;
             if (string.Equals(asm, "LiveGearPreview", StringComparison.OrdinalIgnoreCase)) return LiveGearPreviewCompat.KnownActive;
             if (string.Equals(asm, "DynamicMaps", StringComparison.OrdinalIgnoreCase)) return DynamicMapsCompat.KnownActive;
+            if (string.Equals(asm, "KeycardPouch.Client", StringComparison.OrdinalIgnoreCase)) return KeycardPouchCompat.KnownActive;
+            if (string.Equals(asm, "DrakiaXYZ-LootRadius", StringComparison.OrdinalIgnoreCase)) return LootRadiusCompat.KnownActive;
         }
         if (!string.IsNullOrEmpty(owner))
         {
@@ -326,6 +339,9 @@ internal static class CompatGuard
             if (owner == "GameStartedPatch" && method.DeclaringType == typeof(GameWorld) && method.Name == "OnGameStarted") return true;
             if (owner == "com.mybutthasarash.healthyinventory") return HealthyInventoryCompat.KnownActive;
             if (owner == "com.mio.spt.livegearpreview") return LiveGearPreviewCompat.KnownActive;
+            if (owner == "local.spt.keycardpouch") return KeycardPouchCompat.KnownActive;
+            if (owner == "xyz.drakia.lootradius" || owner == "LootPanelOpenPatch" || owner == "QuestItemDragPatch" || owner == "DropItemHighlightPatch")
+                return LootRadiusCompat.KnownActive;
         }
         return false;
     }

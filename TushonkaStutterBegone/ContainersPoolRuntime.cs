@@ -1119,6 +1119,8 @@ internal static class ContainersPoolRuntime
             DynamicMapsCompat.EnsureApplied();
             HealthyInventoryCompat.EnsureApplied();
             LiveGearPreviewCompat.EnsureApplied();
+            KeycardPouchCompat.EnsureApplied();
+            LootRadiusCompat.EnsureApplied();
             // Evaluate before the world reference is set: a newly detected conflict folds the gates
             // without scheduling prewarm and without needing a reset (raid state was just cleared).
             CompatGuard.Evaluate("world-start");
@@ -1133,7 +1135,9 @@ internal static class ContainersPoolRuntime
         _prewarmCreated = 0;
         PrewarmPanels.Clear();
         PrewarmQueues.Clear();
-        _gridPrewarmPending = true;
+        // Layout template prewarm fills the ContainedGridsView pool; skip the whole grid prewarm when
+        // compatibility folds that pool (e.g. Keycard Pouch) so later prewarm stages are not blocked.
+        _gridPrewarmPending = CompatGuard.Allows(CompatGuard.Feature.GridPool);
         _gridPrewarmDelay = PrewarmDelayFrames + 10;
         _gridPrewarmCursor = 0;
         _gridPrewarmCreated = 0;
@@ -1163,6 +1167,8 @@ internal static class ContainersPoolRuntime
         DynamicMapsCompat.EnsureApplied();
         HealthyInventoryCompat.EnsureApplied();
         LiveGearPreviewCompat.EnsureApplied();
+        KeycardPouchCompat.EnsureApplied();
+        LootRadiusCompat.EnsureApplied();
         CompatGuard.Tick();
         var world = _worldRef;
         if (!_worldEnding && world != null && !IsWorldAlive(world))
@@ -1439,6 +1445,16 @@ internal static class ContainersPoolRuntime
     private static void TickGridPrewarm()
     {
         if (!_gridPrewarmPending || !_prewarmEnabled || !_gridPoolOk) return;
+        if (!CompatGuard.Allows(CompatGuard.Feature.GridPool))
+        {
+            // Compatibility folded the layout pool (e.g. Keycard Pouch): stop this prewarm stage so
+            // screen warm / corpse prewarm / player prebuild can proceed without pooled layouts.
+            _gridPrewarmPending = false;
+            _gridPrewarmItems = null;
+            _gridPrewarmKeys = null;
+            LogInfo("prewarm: grid layout prewarm skipped (layout pool folded by compatibility)");
+            return;
+        }
         if (_gridPrewarmDelay > 0)
         {
             _gridPrewarmDelay--;
@@ -2465,7 +2481,7 @@ internal static class ContainersPoolRuntime
     {
         _keepThisClose = false;
         if (_worldEnding) return;
-        if (!KeepReady || ErrorsTripped(GuardFeature.DecideKeep) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
+        if (!KeepReady || ErrorsTripped(GuardFeature.DecideKeep) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
         try
         {
             var screen = controller.Screen;
@@ -3012,7 +3028,7 @@ internal static class ContainersPoolRuntime
     {
         bool keep = _keepThisClose;
         _keepThisClose = false;
-        if (_worldEnding || !KeepReady || ErrorsTripped(GuardFeature.KeepScreenClose) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
+        if (_worldEnding || !KeepReady || ErrorsTripped(GuardFeature.KeepScreenClose) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
@@ -3102,7 +3118,7 @@ internal static class ContainersPoolRuntime
         CompoundItem? lootItem, EInventoryTab tab, IEftSession? session, ItemContext? itemContext, bool showAsGridContent)
     {
         if (_worldEnding) return false;
-            if (!KeepReady || ErrorsTripped(GuardFeature.FastShow) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
+            if (!KeepReady || ErrorsTripped(GuardFeature.FastShow) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         try
         {
             CancelScreenWarmForOpen(screen);
@@ -3461,15 +3477,18 @@ internal static class ContainersPoolRuntime
     {
         if (_worldEnding) return false;
         if (!_enabled || !CompatGuard.Allows(CompatGuard.Feature.PrepareRepair) || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
-        if (ex is not InvalidOperationException) return false;
+        if (!IsPrepareItemsCollectionModified(ex)) return false;
         try
         {
             if (!IsTrackedRaidScreenAlive()) return false;
-            if (!(_simpleLootShown || _complexPanelShown || _lootShown || _corpseHeld)) return false;
             var grid = gv.Grid;
             if (grid == null || grid.Pointer == IntPtr.Zero) return false;
+            // Tracked loot/corpse grids, plus LootRadius's nearby-items ReferenceGrid while its
+            // compatibility is active: that grid is shown during a plain Gear open where none of the
+            // loot flags are set yet (LootRadius's SimpleStashPanel.Show is still running).
+            if (!(_simpleLootShown || _complexPanelShown || _lootShown || _corpseHeld) && !LootRadiusCompat.IsFakeGrid(grid)) return false;
             int queued = QueueMissingItemViews(gv);
-            LogNote("diag", $"prepare-repair f={Time.frameCount} grid=0x{gv.Pointer.ToInt64():X} queued={queued} ex={ex.GetType().Name}: {ex.Message}");
+            LogNote("diag", $"prepare-repair f={Time.frameCount} grid=0x{gv.Pointer.ToInt64():X} queued={queued} ex={ex!.GetType().Name}: {ex.Message}");
             return true;
         }
         catch (Exception e)
@@ -3477,6 +3496,37 @@ internal static class ContainersPoolRuntime
             LogError("prepare-repair", e);
             return false;
         }
+    }
+
+    /// <summary>
+    /// True for EFT's "Collection was modified" InvalidOperationException from GridView.PrepareItems.
+    /// IL2CPP methods surface native exceptions as Il2CppException whose message embeds the original
+    /// "System.InvalidOperationException: Collection was modified…" text (and stack), so check both the
+    /// managed type and wrapped exception messages.
+    /// </summary>
+    private static bool IsPrepareItemsCollectionModified(Exception? ex)
+    {
+        if (ex == null) return false;
+        try
+        {
+            if (ex is InvalidOperationException) return true;
+            if (LooksLikeCollectionModified(ex.Message)) return true;
+            var inner = ex.InnerException;
+            for (int depth = 0; inner != null && depth < 4; depth++, inner = inner.InnerException)
+            {
+                if (inner is InvalidOperationException) return true;
+                if (LooksLikeCollectionModified(inner.Message)) return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool LooksLikeCollectionModified(string? message)
+    {
+        if (string.IsNullOrEmpty(message)) return false;
+        return message!.IndexOf("Collection was modified", StringComparison.OrdinalIgnoreCase) >= 0
+            && message.IndexOf("InvalidOperationException", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     private static int QueueMissingItemViews(GridView gv)
@@ -3721,7 +3771,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipSimpleStashShow(SimpleStashPanel? panel, CompoundItem? item)
     {
         if (_worldEnding) return false;
-        if (!KeepReady || ErrorsTripped(GuardFeature.SimpleShowSkip) || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.SimpleShowSkip) || LootRadiusCompat.DisableSimpleStashTabKeep || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (!_simpleKeptForTabSwitch || !_simpleLootShown || !IsTrackedRaidScreenAlive()) return false;
@@ -3773,7 +3823,7 @@ internal static class ContainersPoolRuntime
         {
             if (_simpleLootPanelKey != IntPtr.Zero && panel.Pointer == _simpleLootPanelKey)
             {
-                if (_inItemsPanelCloseDispose && IsTabSwitchKeepLoot() && _simpleLootShown && IsTrackedRaidScreenAlive()
+                if (!LootRadiusCompat.DisableSimpleStashTabKeep && _inItemsPanelCloseDispose && IsTabSwitchKeepLoot() && _simpleLootShown && IsTrackedRaidScreenAlive()
                     && panel.gameObject.activeSelf)
                 {
                     _simpleKeptForTabSwitch = true;
@@ -5157,6 +5207,10 @@ internal static class ContainersPoolRuntime
         try
         {
             CancelDeferredItemViewsForGrid(gv.Pointer);
+            // LootRadius's fake ReferenceGrid builds its nearby-item views synchronously so the mod's
+            // live AddItemView/RemoveItemView updates never race TSB's deferred queue; deferral stays
+            // enabled for all normal grids.
+            if (LootRadiusCompat.IsFakeGrid(grid)) return;
             if (_lootDeferScope <= 0) return;
             // Note: SimpleStashPanel container grids (crates/bags/medbags) report magnify=true (their
             // SearchableItemView has a GridViewMagnifier); deferral is safe there too — the deferred

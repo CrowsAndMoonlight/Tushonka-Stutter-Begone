@@ -223,7 +223,7 @@ internal static class HudKeepAliveRuntime
                 ContainersPoolRuntime.OnNonRaidHudScreen("non-raid-hud-hide");
                 return false;
             }
-            if (!_hooksOk || !ContainersPoolRuntime.KeepOptimizationsAllowed || ContainersPoolRuntime.ErrorsTripped(ContainersPoolRuntime.GuardFeature.HudKeepHide))
+            if (!_hooksOk || !ContainersPoolRuntime.HudKeepAllowed || ContainersPoolRuntime.ErrorsTripped(ContainersPoolRuntime.GuardFeature.HudKeepHide))
             {
                 // Keep-alive disabled (hook gate / circuit breaker): restore any off-canvas move first so the
                 // vanilla hide runs on an on-canvas root, then let vanilla HideGameObject run.
@@ -281,7 +281,7 @@ internal static class HudKeepAliveRuntime
                 ContainersPoolRuntime.OnNonRaidHudScreen("non-raid-hud-show");
                 return false;
             }
-            if (!_hooksOk || !ContainersPoolRuntime.KeepOptimizationsAllowed || ContainersPoolRuntime.ErrorsTripped(ContainersPoolRuntime.GuardFeature.HudKeepShow))
+            if (!_hooksOk || !ContainersPoolRuntime.HudKeepAllowed || ContainersPoolRuntime.ErrorsTripped(ContainersPoolRuntime.GuardFeature.HudKeepShow))
             {
                 // Keep-alive disabled (hook gate / circuit breaker): never let vanilla show run on an
                 // off-canvas root; restore the position and let vanilla ShowGameObject run.

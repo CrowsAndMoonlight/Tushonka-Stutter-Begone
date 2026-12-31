@@ -34,6 +34,13 @@ internal static class DynamicMapsCompat
     /// <summary>True while the supported DynamicMaps version and TSB's activeInHierarchy shim are active.</summary>
     internal static bool KnownActive { get; private set; }
 
+    /// <summary>True for Harmony patches applied from the DynamicMaps assembly.</summary>
+    internal static bool MatchesPatch(string? owner, string? assemblyName)
+        => string.Equals(assemblyName, "DynamicMaps", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Feature groups folded while DynamicMaps compatibility is active (none: fallbacks are behavior flags).</summary>
+    internal static TsbFeature FoldFeatures => TsbFeature.None;
+
     internal static void EnsureApplied()
     {
         if (_checked) return;

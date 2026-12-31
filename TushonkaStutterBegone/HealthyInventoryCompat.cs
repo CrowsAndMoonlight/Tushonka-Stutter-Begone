@@ -69,6 +69,14 @@ internal static class HealthyInventoryCompat
     /// </summary>
     internal static bool KnownActive => Detected && RefreshShimActive && !NoScreenKeep && !DeactivateHeldCorpseRoot;
 
+    /// <summary>True for Harmony patches applied from the HealthyInventory assembly (or its GUID owner).</summary>
+    internal static bool MatchesPatch(string? owner, string? assemblyName)
+        => string.Equals(assemblyName, "HealthyInventory", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(owner, "com.mybutthasarash.healthyinventory", StringComparison.Ordinal);
+
+    /// <summary>Feature groups folded while HealthyInventory compatibility is active (none: fallbacks are behavior flags).</summary>
+    internal static TsbFeature FoldFeatures => TsbFeature.None;
+
     private static bool IsColumnEnabled()
     {
         try

@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  logic-tests:
+    name: Pure-logic tests (FeatureModel/FoldPolicy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # The mod build itself needs SPT 5.0.1 interop assemblies (Assembly-CSharp, BepInEx, Harmony,
+      # UnityEngine), which are not distributable; CI runs the zero-dependency pure-logic tests that
+      # compile FeatureModel.cs directly (TsbFeature masks + FoldPolicy method/class rules).
+      - name: Run logic tests
+        run: dotnet run --project tests/TsbLogicTests/TsbLogicTests.csproj -c Release

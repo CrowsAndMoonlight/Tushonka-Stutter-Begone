@@ -53,6 +53,14 @@ internal static class LiveGearPreviewCompat
     /// <summary>True while the supported LiveGearPreview version and TSB's prebuild/fast-show shims are active.</summary>
     internal static bool KnownActive => Detected && Applied && !NoScreenKeep && !NoPrebuild;
 
+    /// <summary>True for Harmony patches applied from the LiveGearPreview assembly (or its GUID owner).</summary>
+    internal static bool MatchesPatch(string? owner, string? assemblyName)
+        => string.Equals(assemblyName, "LiveGearPreview", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(owner, "com.mio.spt.livegearpreview", StringComparison.Ordinal);
+
+    /// <summary>Feature groups folded while LiveGearPreview compatibility is active (none: fallbacks are behavior flags).</summary>
+    internal static TsbFeature FoldFeatures => TsbFeature.None;
+
     internal static void EnsureApplied()
     {
         if (_checked) return;

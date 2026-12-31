@@ -6,7 +6,7 @@ EFT's raid inventory rebuilds a lot of UI every time you open, close or switch p
 
 | | |
 |---|---|
-| Version | 2.1.0 |
+| Version | 2.4.0 |
 | Requirements | SPT 5.0.1 with BepInEx 6 (IL2CPP) |
 | License | MIT |
 | Author | CrowsAndMoonlight |
@@ -14,7 +14,7 @@ EFT's raid inventory rebuilds a lot of UI every time you open, close or switch p
 
 ## Installation
 
-1. Download `Tushonka-Stutter-Begone-2.1.0.zip` from the [Releases](https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone/releases) page and extract it into your SPT folder, or copy `TushonkaStutterBegone.dll` into `C:\SPT\BepInEx\plugins\Tushonka-Stutter-Begone\`.
+1. Download `Tushonka-Stutter-Begone-2.4.0.zip` from the [Releases](https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone/releases) page and extract it into your SPT folder, or copy `TushonkaStutterBegone.dll` into `C:\SPT\BepInEx\plugins\Tushonka-Stutter-Begone\`.
 2. Launch the game once. BepInEx creates the config at `C:\SPT\BepInEx\config\com.crowsandmoonlight.tushonkastutterbegone.cfg`.
 
 No other files are needed at runtime. Lobby, trader and hideout inventory screens are intentionally left untouched.
@@ -56,21 +56,24 @@ The diagnostic/profiling build adds `Profiling\Enabled` and `[Diagnostic] Simula
 - Only concrete, non-generic methods are hooked; no async `MoveNext` and no `GameWorld.Dispose` patch. Every hook is optional: a missing hook disables its feature and vanilla runs. The keep-alive/prewarm machinery requires all of its prerequisite hooks and stays off if any fails to apply.
 - Failures are counted per feature: 3 failures disable that feature and trigger a full raid-scope reset on the next frame; 20 failures in one raid suspend all keep optimizations until the next raid starts. Counting is silent in release builds.
 - A throttled state-integrity sweep clears tracking for tracked components destroyed behind TSB's back.
-- Release builds write no files and log only `Tushonka-Stutter-Begone <version> loaded.`, plus bounded `compatibility fallback: ...` warnings when an unknown mod triggers the auto-fallback.
+- Release builds write no files and log only `Tushonka-Stutter-Begone <version> loaded.`, plus bounded `compatibility fallback: unknown Harmony owner '…' (plugin 'Name Version [GUID]', assembly '…') patched Type.Method -> folded …` warnings when an unknown mod triggers the auto-fallback (max 8 trigger lines plus one cap-summary line). Known-compatible mods with an active shim produce no fallback warnings.
 
 ## Compatibility
 
-**Automatic fallback (`CompatGuard`)**
+**Automatic fallback (`CompatGuard`, feature-granular)**
 
-If an unknown mod has Harmony patches on any TSB target or on a sensitive EFT inventory UI class (`InventoryScreen`, `ItemsPanel`, `UIScreen`, `EquipmentTab`, `ContainersPanel`, `ComplexStashPanel`, `SimpleStashPanel`, the quick-access/health/quest-warning panels, `UIElement`, and the grid/slot views), TSB folds the affected feature groups back to vanilla:
+If an unknown mod has Harmony patches on any TSB target or on a sensitive EFT inventory UI class (`InventoryScreen`, `ItemsPanel`, `UIScreen`, `EquipmentTab`, `ContainersPanel`, `ComplexStashPanel`, `SimpleStashPanel`, the quick-access/health/quest-warning panels, `UIElement`, and the grid/slot views), TSB folds only the affected feature groups back to vanilla. The fold policy is a pure method-level rule table (`FoldPolicy`) with conservative per-class fallbacks for unknown methods on sensitive classes.
 
-- Lifecycle classes: keep-alive/prewarm and item-view deferral are folded (`ContainersPanel` also folds the slot-view pool).
-- `UIElement` and grid/slot classes: everything is folded (keep-alive, deferral, all pools and the `PrepareItems` repair).
-- `GameObject.get_activeSelf`: keep-alive is folded. `GameWorld.OnGameStarted`: no fold (only the `__runOriginal` postfix guard applies).
+`TsbFeature` groups: `KeepScreen`, `KeepHud`, `KeepCorpse`, `KeepPanels`, `KeepQuickAccess`, `KeepHealth`, `KeepQuestWarning`, `Prewarm`, `GridDeferral`, `SlotDeferral`, `SlotPool`, `GridPool`, `GridViewPool`, `PrepareRepair`.
 
-The scan runs on the first game frame, at raid start and every ~10 s; the fold mask is sticky until the game restarts. If a conflict is detected mid-raid, pending deferred views are created first, then the full raid-scope reset runs. With `AutoFallback = false` the scan is disabled.
+- Method-level rules fold only what depends on the patched method. Examples: `ComplexStashPanel.Show` folds corpse-keep + deferral; `SimpleStashPanel.Show` folds panel-keep + deferral; `GridView.CanDrag` folds gridview-pool; `SlotView.CanAccept`/`AcceptItem` fold nothing; `InventoryScreen.Close` folds screen-keep; `GridView.PrepareItems` folds prepare-repair.
+- Unknown methods on sensitive classes keep the conservative fallbacks: lifecycle classes fold keep-alive/prewarm + deferral (`ContainersPanel` also folds slot-pool); `UIElement` and grid/slot classes fold everything.
+- **Partial fallback:** folding only pools, deferral or `PrepareRepair` no longer resets kept raid UI. Only folds touching a keep feature or `Prewarm` trigger the raid-scope reset, and pending deferred views are flushed only when deferral folds are added or a reset is due.
+- `GameObject.get_activeSelf`: panel-keep folds. `GameWorld.OnGameStarted`: no fold (only the `__runOriginal` postfix guard applies).
 
-The fallback only sees Harmony patches. A mod that patches natively, or only polls `activeSelf`/`activeInHierarchy`, cannot trigger it automatically; the diagnostic build's loaded-plugin list and Harmony report identify such mods, and `[Diagnostic] SimulateUnknownPatch` can test the fold.
+The scan runs on the first game frame, at raid start and every ~10 s; the fold mask is sticky until the game restarts. With `AutoFallback = false` the scan is disabled.
+
+The fallback only sees Harmony patches. A mod that patches natively, or only polls `activeSelf`/`activeInHierarchy`, cannot trigger it automatically; the diagnostic build's loaded-plugin list and Harmony report identify such mods, and `[Diagnostic] SimulateUnknownPatch` can test the fold (it accepts TSB targets and sensitive-class neighbor methods, e.g. `ComplexStashPanel.Show;GridView.CanDrag`).
 
 **Known-compatible mods** (allowlisted only while their version-gated shim is active; an unsupported or broken version gets the strict fallback):
 
@@ -82,6 +85,9 @@ The fallback only sees Harmony patches. A mod that patches natively, or only pol
 | LiveGearPreview | 1.5.x | Forces raid mode during TSB's off-canvas prebuild and re-shows the preview after a fast-show open. |
 | Keycard Pouch | 1.5.x | Skips `PouchSlot.Place`/`PouchSlot.RemoveExisting` only when TSB skipped the matching `ContainersPanel.Show`/`Close`, and folds the layout/GridView pools and layout-template prewarm (its map-selector layout reparents grids). Keep-alive, slot-view pool and deferral stay active. |
 | DrakiaXYZ-LootRadius | 1.6.x | Disables TSB's kept screen close/fast-show and SimpleStash tab-switch keep so LootRadius rebuilds its nearby-items panel on every open, and excludes the `lootRadiusGrid` fake grid from grid deferral. Keep-alive, prewarm, pools and deferral stay active otherwise. |
+| Tyfon.UIFixes | 7.0.x, 7.1.x | Verifies the five overlapping UIFixes patches, then disables TSB's kept screen close/fast-show so UIFixes's `InventoryScreen.Show(full)`/`Close` window-manager patches run, and folds only the Quick Use bar keep so UIFixes's `SetVisibility` override owns quick-bar visibility. Pools, deferral, HUD/panel/health/corpse keep and prewarm stay active. Unsupported versions fall back strictly. |
+
+**Note on open/close feel with UIFixes or LootRadius installed:** both mods require the vanilla `InventoryScreen.Show(full)` / `Close` path (UIFixes patches the screen's window save/restore, LootRadius refreshes its nearby-items panel in `ItemsPanel.Show`), so TSB's kept-screen close/fast-show is intentionally off while either is active. Opening and closing the inventory, containers and corpses therefore runs the vanilla lifecycle and can feel close to vanilla; TSB still prewarms/prebuilds the panels, keeps the HUD/player panels/health panels alive, reuses the corpse clone and held corpse UI, defers heavy item-view creation and keeps the Gear <-> Health loot panel visible (which stays smooth). Without either mod, the kept screen close/fast-show is used.
 
 **Known issues**
 - **DynamicMaps minimap stutter on inventory close:** with the minimap enabled, the frame after close spikes (~15-27 ms total, ~+8-19 ms over baseline; ~9-10 ms with the minimap hidden) while DynamicMaps rebuilds the minimap. TSB's own close work is ~1 ms.
@@ -89,7 +95,7 @@ The fallback only sees Harmony patches. A mod that patches natively, or only pol
 
 ## Performance
 
-Indicative worst-frame numbers from development builds on SPT 5.0.1 (single runs; hardware and scene load vary; baseline frame time ~6.5-8 ms; `DeferredBudgetMs` 0.5 in most tests). Deltas are worst frame minus that event's baseline.
+Indicative worst-frame numbers from development builds on SPT 5.0.1 (single runs; hardware and scene load vary; baseline frame time ~6.5-8 ms; `DeferredBudgetMs` 0.5 in most tests). Deltas are worst frame minus that event's baseline. These measurements were taken with the kept-screen path active (no UIFixes/LootRadius conflict folding); 2.2.0-2.4.0 are compatibility/architecture releases and leave the measured hot paths unchanged. With UIFixes or LootRadius installed, open/close follows the vanilla `Show(full)`/`Close` lifecycle plus TSB's prewarm, panel-keep, corpse-reuse and deferral benefits (see Compatibility).
 
 | Scenario | v1.7.0 / earlier dev | v1.8.0 | v1.9.0 dev |
 |---|---|---|---|
@@ -109,24 +115,28 @@ Remaining costs are mostly EFT-internal: rebuilding corpse/loot grid wrappers, c
 ## Verification
 
 - Tested on SPT 5.0.1 (player and scav) across raids, hideout and shooting range: inventory open/close, corpse and container loot, Gear <-> Health switches, held-corpse reopen, Quick Use bars, quest warning, and item drag/click interactions.
-- **2.1.0** tested with Keycard Pouch 1.5.2, DrakiaXYZ-LootRadius 1.6.0, DynamicMaps 1.4.1, HealthyInventory 2.1.1, LiveGearPreview 1.5.0, SPTushonka 5.0.1 and Configuration Manager 19.0.0: diagnostic runs (compat shims active, 0 unknown owners, only layout/GridView pools folded) and release smoke test (log showed only the loaded line, the two standard Il2CppInterop warnings and the mono-type registration, no fallback warnings, `ErrorLog.log` 0 bytes, no `PrepareItems` exceptions, 4 config keys, no event-log directory).
-- **Release build:** 0 warnings/errors; `tools/audit-release.ps1` PASS (16 checks: 11 release types, 2 bounded log calls, 4 config binds, no profiler/diagnostic code or strings in decompiled text or raw binary).
-- **v2.1.0 artifacts:** release DLL 126,464 bytes, SHA-256 `A20C1C20FA7213A87C9E8A624DC49E03A90DE013066642CED1A65E20123B8F3F`; release ZIP 77,816 bytes, SHA-256 `F93F10336564E266FED3F6FE3DAD2ED8CB8C6885B73BEC2DC9CD6F0730659350`; dev DLL 220,160 bytes, SHA-256 `C444EE832D9B99A71B3E7EC566C6C1A3C9E1DAEBFADAE9FA5BA90A876B1C6EF3`; dev ZIP 110,099 bytes, SHA-256 `7BCD62A8B5E4BC2E267E3E78C6690B952AF76886658B1C028FD6D44EA481D10A`.
+- **2.4.0** tested with Keycard Pouch 1.5.2, DrakiaXYZ-LootRadius 1.6.0, DynamicMaps 1.4.1, HealthyInventory 2.1.1, LiveGearPreview 1.5.0, Tyfon.UIFixes 7.0.2, SPTushonka 5.0.1 and Configuration Manager 19.0.0:
+  - 2.4.0-diag normal run: all seven compatibility shims active, `12 TSB target(s) shared, 15 sensitive neighbor method(s), 0 unknown trigger source(s), blocked=quick-access-keep, layout-pool, gridview-pool`; prewarm (25 slot views + corpse clone), DynamicMaps/LiveGearPreview prebuild hooks, prebuilt player panels, HUD keep, player panel/health/tab-switch keep, corpse clone reuse/held reuse, deferral active; zero TSB failures/circuit-breaker/state-sweep lines, `ErrorLog.log` 0 bytes; behavior identical to the pre-module-split 2.3.0-diag run.
+  - 2.3.0-diag simulated partial fold (`ComplexStashPanel.Show;GridView.CanDrag`): `2 unknown trigger source(s)`, `blocked=corpse-keep, quick-access-keep, deferral, layout-pool, gridview-pool`, neighbor `GridView.CanDrag -> fold gridview-pool`; screen keep/prebuild, HUD, panels, health, tab-switch and slot prewarm stayed active while corpse-keep/deferral/gridview-pool folded; zero TSB failures, `ErrorLog.log` 0 bytes.
+  - 2.2.0-diag (UIFixes 7.0.2 initial validation): compatibility active, 12 shared targets, 0 unknown, zero TSB errors, `ErrorLog.log` 0 bytes.
+  - Release smoke test (release DLL 140,800 bytes, SHA-256 `C79AF7DF…5635`; all mods installed): `LogOutput.log` 2,078 lines / 209,772 bytes; TSB lines only `Loading [Tushonka-Stutter-Begone 2.4.0]`, two standard Il2CppInterop warnings, mono-type registration and `Tushonka-Stutter-Begone 2.4.0 loaded.`; no `compatibility fallback` warnings and no compat/keep-alive/prewarm/defer/diag lines; `ErrorLog.log` 0 bytes; 4 release config keys; no `events-*.jsonl` directory; user reported no issues.
+- **Release build:** 0 warnings/errors; `tools/audit-release.ps1` PASS (16 checks: 16 release types, 2 bounded log calls, 4 config binds, no profiler/diagnostic code or strings in decompiled text or raw binary, version 2.4.0); `spt-il2cpp-doctor scan` CLEAN (0 diagnostics); pure-logic tests 17/17 passed (`tests/TsbLogicTests`, also run by `.github/workflows/ci.yml`).
+- **v2.4.0 artifacts:** release DLL 140,800 bytes, SHA-256 `C79AF7DF17218113B68825AC315C93CBCACF68348F93704875EF62C13DEE5635`; dev DLL 237,056 bytes, SHA-256 `B56496BCE3551A5AFEBCE5F1A879079DB3D8BF59724B6ED8F0DCE98F1E12C641`. Release/dev ZIP sizes and SHA-256 hashes are listed in the GitHub release notes and `docs/RESEARCH-NOTES.md`.
 - Full per-version validation logs, measurements, native findings and implementation details: [`docs/RESEARCH-NOTES.md`](docs/RESEARCH-NOTES.md).
 
 ## Diagnostic and profiling builds
 
 Release builds contain **only the fixes**: the profiler, diagnostic timers, event log writer, diagnostic hooks and debug logging are excluded at compile time.
 
-- **Profiling build** (`-p:Profiling=true`, published as the `2.1.0-dev` pre-release): adds `Profiling\Enabled` (default `true`), which writes a JSONL event log to `C:\SPT\Tushonka-Stutter-Begone\events-<timestamp>.jsonl` plus diagnostic timers in `LogOutput.log`. Set it to `false` to run without profiling overhead.
-- **Diagnostic build** (`-p:Diagnostic=true`, `2.1.0-diag`): lighter logging-only build; keeps TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`compat:`/`hud:`/`hooks:` lines in `LogOutput.log`, with no event log and no profiling key.
-- Both log the loaded plugin list, every shared TSB target and sensitive neighbor method with patch counts and `known`/`UNKNOWN` classification, a conflict summary and incremental auto-fallback lines. Both expose `[Diagnostic] SimulateUnknownPatch` (semicolon-separated TSB target names, e.g. `ComplexStashPanel.Show;GridView.Show`) to attach a fake unknown Harmony owner to those targets for testing the fold matrix.
+- **Profiling build** (`-p:Profiling=true`, published as the `2.4.0-dev` pre-release): adds `Profiling\Enabled` (default `true`), which writes a JSONL event log to `C:\SPT\Tushonka-Stutter-Begone\events-<timestamp>.jsonl` plus diagnostic timers in `LogOutput.log`. Set it to `false` to run without profiling overhead.
+- **Diagnostic build** (`-p:Diagnostic=true`, `2.4.0-diag`): lighter logging-only build; keeps TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`compat:`/`hud:`/`hooks:` lines in `LogOutput.log`, with no event log and no profiling key.
+- Both log the loaded plugin list, every shared TSB target and sensitive neighbor method with patch counts, resolved plugin and `known`/`UNKNOWN` classification, a conflict summary, owner-folded feature names and incremental auto-fallback lines. Both expose `[Diagnostic] SimulateUnknownPatch` (semicolon-separated `Type.Method` names, e.g. `ComplexStashPanel.Show;GridView.CanDrag`) to attach a fake unknown Harmony owner to TSB targets or sensitive-class neighbor methods for testing the fold matrix.
 
-See the [v2.1.0-dev release](https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone/releases/tag/v2.1.0-dev) for reporting instructions. `analysis/summarize_events.py` and `analysis/detail_events.py` read the event logs.
+See the [v2.4.0-dev release](https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone/releases/tag/v2.4.0-dev) for reporting instructions. `analysis/summarize_events.py` and `analysis/detail_events.py` read the event logs.
 
 ## Build from source
 
-Requirements: .NET SDK 10 and SPT 5.0.1 at `C:\SPT` (override with `-p:SPTRoot=<path>`).
+Requirements: .NET SDK 10 and SPT 5.0.1 at `C:\SPT` (override with `-p:SPTRoot=<path>`). Version is set once in `TushonkaStutterBegone/TushonkaStutterBegone.csproj` (`<VersionPrefix>`); the build generates `Plugin.PluginVersion` from it for release / `-diag` / `-dev`.
 
 ```powershell
 # Release build (fixes only)
@@ -136,14 +146,21 @@ dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:
 # Profiling build (event profiler + Diag timers)
 dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build-dev
 # Audit the release DLL (requires ilspycmd; fails on any profiler/diagnostic leak)
-powershell -File .\tools\audit-release.ps1 -Dll .\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.1.0
+powershell -File .\tools\audit-release.ps1 -Dll .\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.4.0
+# Pure-logic compatibility/fold-policy tests (no SPT files needed; also run by CI)
+dotnet run --project .\tests\TsbLogicTests\TsbLogicTests.csproj -c Release
 ```
 
 Deploy only `TushonkaStutterBegone.dll` (to `C:\SPT\BepInEx\plugins\Tushonka-Stutter-Begone\`). The assembly embeds the source URL, license and version metadata.
 
 ## Repository layout
 
-- `TushonkaStutterBegone/` - plugin source (`Plugin.cs`, `ContainersPoolRuntime.cs`, `HudKeepAlive.cs`, `Patches.cs`, `CompatGuard.cs`, `DynamicMapsCompat.cs`, `HealthyInventoryCompat.cs`, `LiveGearPreviewCompat.cs`, `KeycardPouchCompat.cs`, `LootRadiusCompat.cs`; development-only `Diag.cs`, `ProfilerRuntime.cs`, `Models.cs`, `EventLogWriter.cs`).
+- `TushonkaStutterBegone/` - plugin source:
+  - `ContainersPoolRuntime.cs` (shared state, feature gates, raid lifecycle/reset, errors, logging) and feature modules `ContainersPoolRuntime.Prewarm.cs`, `.Teardown.cs`, `.Panels.cs`, `.ScreenKeep.cs`, `.PrepareRepair.cs`, `.Containers.cs`, `.Corpse.cs`, `.EquipmentTab.cs`, `.Pools.cs`, `.Deferral.cs` (partial class).
+  - `FeatureModel.cs` (`TsbFeature` + pure `FoldPolicy`), `CompatGuard.cs`, `CompatRegistry.cs`, `HookRegistry.cs` (declarative hook table), `UIFixesCompat.cs`, `DynamicMapsCompat.cs`, `HealthyInventoryCompat.cs`, `LiveGearPreviewCompat.cs`, `KeycardPouchCompat.cs`, `LootRadiusCompat.cs`, `HudKeepAlive.cs`, `Patches.cs`, `Plugin.cs`.
+  - Development-only (excluded from release builds): `Diag.cs`, `ProfilerRuntime.cs`, `Models.cs`, `EventLogWriter.cs`.
+- `tests/TsbLogicTests/` - zero-dependency pure-logic tests for feature masks and `FoldPolicy` (compiles `FeatureModel.cs` directly).
+- `.github/workflows/ci.yml` - CI running the logic tests on push/PR (the mod build itself needs SPT interop DLLs and runs locally).
 - `tools/audit-release.ps1` - release artifact audit (types, log calls, file output, config binds, version, diagnostic phrases, binary scan).
 - `docs/RESEARCH-NOTES.md` - technical findings, native/IL2CPP notes, experiments, measurements and per-version validation records.
 - `analysis/` - Python helpers for reading the development event logs.

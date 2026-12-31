@@ -14,7 +14,7 @@
     Requires ilspycmd (pass -IlSpyCmd, set $env:ILSPYCMD, or have ilspycmd on PATH).
 
 .EXAMPLE
-    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.1.0
+    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.4.0
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -84,7 +84,8 @@ try {
     # 1. Types
     $allowed = @('Plugin', 'ModRuntime', 'Patches', 'ContainersPoolRuntime', 'DynamicMapsCompat',
                  'HealthyInventoryCompat', 'LiveGearPreviewCompat', 'HudKeepAliveRuntime', 'CompatGuard',
-                 'KeycardPouchCompat', 'LootRadiusCompat')
+                 'KeycardPouchCompat', 'LootRadiusCompat', 'HookRegistry', 'CompatRegistry', 'UIFixesCompat',
+                 'TsbFeature', 'FoldPolicy')
     $typeFiles = @($csFiles | Where-Object { $_.Name -ne 'AssemblyInfo.cs' } | ForEach-Object { $_.BaseName } | Sort-Object -Unique)
     $extraTypes = @($typeFiles | Where-Object { $allowed -notcontains $_ })
     $missingTypes = @($allowed | Where-Object { $typeFiles -notcontains $_ })

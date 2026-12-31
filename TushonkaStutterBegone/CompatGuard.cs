@@ -1,5 +1,7 @@
+using System.IO;
 using System.Reflection;
 using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
 using EFT;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
@@ -8,9 +10,6 @@ using EFT.UI.Quests;
 using EFT.UI.Screens;
 using HarmonyLib;
 using UnityEngine;
-#if TSB_PROFILING || TSB_DIAG
-using BepInEx.Unity.IL2CPP;
-#endif
 
 namespace TushonkaStutterBegone;
 
@@ -22,29 +21,12 @@ namespace TushonkaStutterBegone;
 /// patch ownership at runtime and, whenever an unknown mod's Harmony patches touch TSB's UI targets
 /// or any method of the sensitive EFT inventory UI classes, folds the affected TSB feature groups
 /// back to vanilla behavior. Known-compatible mods (SPTushonka core, HealthyInventory 2.1.x,
-/// LiveGearPreview 1.5.x, DynamicMaps 1.4.x) are allowlisted only while their version-gated compat
-/// shim is active; if an unsupported version is installed the owner is treated as unknown and the
-/// strict fold applies.
+/// LiveGearPreview 1.5.x, DynamicMaps 1.4.x, Keycard Pouch 1.5.x, LootRadius 1.6.x, UIFixes 7.0/7.1)
+/// are allowlisted through CompatRegistry only while their version-gated compat shim is active; if
+/// an unsupported version is installed the owner is treated as unknown and the strict fold applies.
 /// </summary>
 internal static class CompatGuard
 {
-    [Flags]
-    internal enum Feature
-    {
-        None = 0,
-        KeepAlive = 1,      // keep-alive/fast-show/corpse hold/HUD keep/ItemsPanel keep-active + all prewarm/prebuild
-        GridDeferral = 2,   // deferred GridView item-view creation
-        SlotDeferral = 4,   // deferred SlotView icon creation
-        SlotPool = 8,       // pooled SlotViews (ContainersPanel.InstantiateSlotView + Close reclaim)
-        GridPool = 16,      // pooled ContainedGridsView layouts + SearchableItemView cleanup interception
-        GridViewPool = 32,  // pooled GridView clones (GeneratedGridsView.Show)
-        PrepareRepair = 64, // GridView.PrepareItems "Collection was modified" recovery finalizer
-    }
-
-    private const Feature DeferralMask = Feature.GridDeferral | Feature.SlotDeferral;
-    private const Feature PoolMask = Feature.SlotPool | Feature.GridPool | Feature.GridViewPool | Feature.PrepareRepair;
-    private const Feature LifecycleFold = Feature.KeepAlive | DeferralMask;
-    private const Feature AllFold = Feature.KeepAlive | DeferralMask | PoolMask;
     private const int ReleaseLogTriggerCap = 8;
     private const int RescanIntervalFrames = 600;
 
@@ -53,9 +35,9 @@ internal static class CompatGuard
         public readonly MethodBase Method;
         public readonly string Owner;
         public readonly string? Assembly;
-        public readonly Feature Fold;
+        public readonly TsbFeature Fold;
 
-        public Trigger(MethodBase method, string owner, string? assembly, Feature fold)
+        public Trigger(MethodBase method, string owner, string? assembly, TsbFeature fold)
         {
             Method = method;
             Owner = owner;
@@ -67,7 +49,7 @@ internal static class CompatGuard
     private static ManualLogSource? _log;
     private static bool _initialized;
     private static bool _autoFallback = true;
-    private static Feature _blocked;
+    private static TsbFeature _blocked;
     private static bool _scanning;
     private static bool _scannedOnce;
     private static int _lastScanFrame = -1000000;
@@ -88,13 +70,15 @@ internal static class CompatGuard
         _log = log;
         _autoFallback = autoFallback;
         _initialized = true;
-        _blocked = Feature.None;
+        _blocked = TsbFeature.None;
         _scanning = false;
         _scannedOnce = false;
         _lastScanFrame = -1000000;
         Targets.Clear();
         TargetSet.Clear();
         SeenTriggers.Clear();
+        PluginByAssembly.Clear();
+        _pluginsMapped = false;
 #if !TSB_PROFILING && !TSB_DIAG
         _releaseLinesLogged = 0;
         _releaseCapLogged = false;
@@ -112,20 +96,17 @@ internal static class CompatGuard
         if (TargetSet.Add(target)) Targets.Add(target);
     }
 
-    internal static bool Allows(Feature feature)
+    internal static bool Allows(TsbFeature feature)
     {
         if ((_blocked & feature) != 0) return false;
-        if ((KeycardPouchCompat.FoldFeatures & feature) != 0) return false;
-        if ((LootRadiusCompat.FoldFeatures & feature) != 0) return false;
+        if ((CompatRegistry.FoldFeatures & feature) != 0) return false;
         return true;
     }
 
-    internal static bool KeepAliveAllowed => Allows(Feature.KeepAlive);
-
     internal static string DescribeBlocked()
     {
-        var mask = _blocked | KeycardPouchCompat.FoldFeatures | LootRadiusCompat.FoldFeatures;
-        return mask == Feature.None ? "none" : FoldNames(mask);
+        var mask = _blocked | CompatRegistry.FoldFeatures;
+        return mask == TsbFeature.None ? "none" : FoldNames(mask);
     }
 
     /// <summary>Called once per frame from ContainersPoolRuntime.Tick after the compat shims were applied.</summary>
@@ -172,7 +153,7 @@ internal static class CompatGuard
 #if !TSB_PROFILING && !TSB_DIAG
             if (!_autoFallback) return;
 #endif
-            Feature found = Feature.None;
+            TsbFeature found = TsbFeature.None;
             var fresh = new List<Trigger>();
 
             // 1. Exact TSB Harmony targets registered while loading.
@@ -190,7 +171,7 @@ internal static class CompatGuard
                 {
                     if (TargetSet.Contains(method)) continue;
                     var mask = FoldForMethod(method);
-                    if (mask == Feature.None) continue;
+                    if (mask == TsbFeature.None) continue;
                     ScanMethod(method, mask, ref found, fresh);
                 }
             }
@@ -199,8 +180,8 @@ internal static class CompatGuard
                 LogCompatNote("compat", $"auto-fallback: neighborhood scan failed: {ex.GetType().Name}: {ex.Message}");
             }
 
-            Feature added = found & ~_blocked;
-            if (added != Feature.None)
+            TsbFeature added = found & ~_blocked;
+            if (added != TsbFeature.None)
             {
                 _blocked |= added;
 #if TSB_PROFILING || TSB_DIAG
@@ -235,63 +216,20 @@ internal static class CompatGuard
     // ---- Classification ----
 
     /// <summary>
-    /// Feature groups folded when an unknown Harmony owner touches this method. Walks the declaring
-    /// type chain so compiler-generated nested classes (closures/display classes) map to their outer
-    /// sensitive UI class. GameObject.get_activeSelf folds keep-alive directly; GameWorld.OnGameStarted
-    /// and any other non-sensitive target fold nothing (the postfix __runOriginal guard covers skipped
-    /// originals).
+    /// TsbFeature groups folded when an unknown Harmony owner touches this method. The pure
+    /// <see cref="FoldPolicy"/> table maps hooked methods to their affected feature groups (method-level)
+    /// and falls back to a conservative per-class mask for other methods, walking the declaring-type
+    /// chain so compiler-generated nested classes (closures/display classes) map to their outer class.
     /// </summary>
-    private static Feature FoldForMethod(MethodBase? method)
+    private static TsbFeature FoldForMethod(MethodBase? method)
     {
-        if (method == null) return Feature.None;
+        if (method == null) return TsbFeature.None;
         try
         {
-            Type? t = method.DeclaringType;
-            for (int depth = 0; t != null && depth < 8; depth++, t = t.DeclaringType)
-            {
-                var mask = SensitiveMask(t);
-                if (mask != Feature.None) return mask;
-            }
-            if (method.DeclaringType == typeof(GameObject) && method.Name == "get_activeSelf")
-                return Feature.KeepAlive;
+            return FoldPolicy.ForMethod(method.DeclaringType?.FullName, method.Name);
         }
         catch { }
-        return Feature.None;
-    }
-
-    private static Feature SensitiveMask(Type t)
-    {
-        // Lifecycle classes: fold keep-alive/prewarm + deferral (the deferral windows are armed from
-        // these Show/Update lifecycle hooks and foreign postfixes may expect complete item views).
-        if (t == typeof(InventoryScreen)) return LifecycleFold;
-        if (t == typeof(ItemsPanel)) return LifecycleFold;
-        if (t == typeof(UIScreen)) return LifecycleFold;
-        if (t == typeof(EquipmentTab)) return LifecycleFold;
-        if (t == typeof(ComplexStashPanel)) return LifecycleFold;
-        if (t == typeof(SimpleStashPanel)) return LifecycleFold;
-        if (t == typeof(InventoryScreenQuickAccessPanel)) return LifecycleFold;
-        if (t == typeof(UIInputNode)) return LifecycleFold;
-        if (t == typeof(HealthParametersPanel)) return LifecycleFold;
-        if (t == typeof(InventoryScreenHealthPanel)) return LifecycleFold;
-        if (t == typeof(MainQuestUnreadWarning)) return LifecycleFold;
-        if (t == typeof(TabGroup)) return LifecycleFold;
-
-        // ContainersPanel hosts the slot-view pool as well.
-        if (t == typeof(ContainersPanel)) return LifecycleFold | Feature.SlotPool;
-
-        // UIElement.Close is the shared chokepoint used by the layout pool cleanup interception:
-        // fold everything for an unknown owner here.
-        if (t == typeof(UIElement)) return AllFold;
-
-        // Grid / slot classes feed prewarm, deferral, pooling and the PrepareItems repair finalizer.
-        if (t == typeof(GridView)) return AllFold;
-        if (t == typeof(SlotView)) return AllFold;
-        if (t == typeof(SearchableSlotView)) return AllFold;
-        if (t == typeof(ContainedGridsView)) return AllFold;
-        if (t == typeof(GeneratedGridsView)) return AllFold;
-        if (t == typeof(SearchableItemView)) return AllFold;
-
-        return Feature.None;
+        return TsbFeature.None;
     }
 
     private static bool IsTsbOwner(string? owner)
@@ -315,42 +253,29 @@ internal static class CompatGuard
     }
 
     /// <summary>
-    /// Known-compatible owner check. Trusts SPTushonka's own assemblies/owners; allows
-    /// HealthyInventory / LiveGearPreview / DynamicMaps only while their version-gated compat shim
-    /// reports itself supported and active. Everything else is unknown and triggers the strict fold.
+    /// Known-compatible owner check. Trusts SPTushonka's own assemblies/owners; version-gated compat
+    /// mods are allowlisted by CompatRegistry only while their shim reports itself supported and active.
+    /// Everything else is unknown and triggers the strict fold.
     /// </summary>
     private static bool IsKnownCompatiblePatch(Patch patch, MethodBase method)
     {
         string? owner = patch.owner;
         if (IsTsbOwner(owner)) return true;
         string? asm = PatchAssembly(patch);
-        if (!string.IsNullOrEmpty(asm))
-        {
-            if (asm!.StartsWith("SPTushonka", StringComparison.OrdinalIgnoreCase)) return true;
-            if (string.Equals(asm, "HealthyInventory", StringComparison.OrdinalIgnoreCase)) return HealthyInventoryCompat.KnownActive;
-            if (string.Equals(asm, "LiveGearPreview", StringComparison.OrdinalIgnoreCase)) return LiveGearPreviewCompat.KnownActive;
-            if (string.Equals(asm, "DynamicMaps", StringComparison.OrdinalIgnoreCase)) return DynamicMapsCompat.KnownActive;
-            if (string.Equals(asm, "KeycardPouch.Client", StringComparison.OrdinalIgnoreCase)) return KeycardPouchCompat.KnownActive;
-            if (string.Equals(asm, "DrakiaXYZ-LootRadius", StringComparison.OrdinalIgnoreCase)) return LootRadiusCompat.KnownActive;
-        }
+        if (!string.IsNullOrEmpty(asm) && asm!.StartsWith("SPTushonka", StringComparison.OrdinalIgnoreCase)) return true;
         if (!string.IsNullOrEmpty(owner))
         {
             if (owner!.StartsWith("com.sptushonka", StringComparison.OrdinalIgnoreCase)) return true;
             if (owner == "GameStartedPatch" && method.DeclaringType == typeof(GameWorld) && method.Name == "OnGameStarted") return true;
-            if (owner == "com.mybutthasarash.healthyinventory") return HealthyInventoryCompat.KnownActive;
-            if (owner == "com.mio.spt.livegearpreview") return LiveGearPreviewCompat.KnownActive;
-            if (owner == "local.spt.keycardpouch") return KeycardPouchCompat.KnownActive;
-            if (owner == "xyz.drakia.lootradius" || owner == "LootPanelOpenPatch" || owner == "QuestItemDragPatch" || owner == "DropItemHighlightPatch")
-                return LootRadiusCompat.KnownActive;
         }
-        return false;
+        return CompatRegistry.IsKnownPatch(owner, asm);
     }
 
     // ---- Scanning ----
 
-    private static void ScanMethod(MethodBase method, Feature foldMask, ref Feature found, List<Trigger> fresh)
+    private static void ScanMethod(MethodBase method, TsbFeature foldMask, ref TsbFeature found, List<Trigger> fresh)
     {
-        if (foldMask == Feature.None) return;
+        if (foldMask == TsbFeature.None) return;
         HarmonyLib.Patches? info;
         try { info = Harmony.GetPatchInfo(method); }
         catch { return; }
@@ -362,7 +287,7 @@ internal static class CompatGuard
         ScanPatches(method, foldMask, info.ILManipulators, ref found, fresh);
     }
 
-    private static void ScanPatches(MethodBase method, Feature foldMask, System.Collections.Generic.IReadOnlyList<Patch>? patches, ref Feature found, List<Trigger> fresh)
+    private static void ScanPatches(MethodBase method, TsbFeature foldMask, System.Collections.Generic.IReadOnlyList<Patch>? patches, ref TsbFeature found, List<Trigger> fresh)
     {
         if (patches == null) return;
         for (int i = 0; i < patches.Count; i++)
@@ -388,22 +313,67 @@ internal static class CompatGuard
         {
             for (var outer = t.DeclaringType; outer != null; outer = outer.DeclaringType)
             {
-                if (SensitiveMask(outer) != Feature.None) { typeName = outer.Name; break; }
+                if (FoldPolicy.HasTypeRule(outer.FullName)) { typeName = outer.Name; break; }
             }
         }
         return typeName + "." + method.Name;
     }
 
-    private static string FoldNames(Feature mask)
+    private static string FoldNames(TsbFeature mask)
     {
-        var parts = new List<string>(6);
-        if ((mask & Feature.KeepAlive) != 0) parts.Add("keep-alive+prewarm");
-        if ((mask & DeferralMask) != 0) parts.Add("deferral");
-        if ((mask & Feature.SlotPool) != 0) parts.Add("slot-pool");
-        if ((mask & Feature.GridPool) != 0) parts.Add("layout-pool");
-        if ((mask & Feature.GridViewPool) != 0) parts.Add("gridview-pool");
-        if ((mask & Feature.PrepareRepair) != 0) parts.Add("prepare-repair");
+        var parts = new List<string>(8);
+        if ((mask & TsbFeature.KeepScreen) != 0) parts.Add("screen-keep");
+        if ((mask & TsbFeature.KeepHud) != 0) parts.Add("hud-keep");
+        if ((mask & TsbFeature.KeepCorpse) != 0) parts.Add("corpse-keep");
+        if ((mask & TsbFeature.KeepPanels) != 0) parts.Add("panel-keep");
+        if ((mask & TsbFeature.KeepQuickAccess) != 0) parts.Add("quick-access-keep");
+        if ((mask & TsbFeature.KeepHealth) != 0) parts.Add("health-keep");
+        if ((mask & TsbFeature.KeepQuestWarning) != 0) parts.Add("quest-warning-keep");
+        if ((mask & TsbFeature.Prewarm) != 0) parts.Add("prewarm");
+        if ((mask & FoldPolicy.DeferralMask) != 0) parts.Add("deferral");
+        if ((mask & TsbFeature.SlotPool) != 0) parts.Add("slot-pool");
+        if ((mask & TsbFeature.GridPool) != 0) parts.Add("layout-pool");
+        if ((mask & TsbFeature.GridViewPool) != 0) parts.Add("gridview-pool");
+        if ((mask & TsbFeature.PrepareRepair) != 0) parts.Add("prepare-repair");
         return parts.Count == 0 ? "none" : string.Join(", ", parts);
+    }
+
+    // ---- Loaded-plugin resolution (release warnings + diagnostic reports) ----
+
+    private static readonly Dictionary<string, string> PluginByAssembly = new(StringComparer.OrdinalIgnoreCase);
+    private static bool _pluginsMapped;
+
+    private static void EnsurePluginMap()
+    {
+        if (_pluginsMapped) return;
+        _pluginsMapped = true;
+        try
+        {
+            var plugins = IL2CPPChainloader.Instance?.Plugins;
+            if (plugins == null) return;
+            foreach (var kv in plugins)
+            {
+                var info = kv.Value;
+                var meta = info?.Metadata;
+                if (meta == null) continue;
+                string label = meta.Name + " " + meta.Version + " [" + meta.GUID + "]";
+                string? asm = null;
+                try { if (info!.Instance != null) asm = info.Instance.GetType().Assembly.GetName().Name; } catch { }
+                if (string.IsNullOrEmpty(asm))
+                {
+                    try { if (!string.IsNullOrEmpty(info!.Location)) asm = Path.GetFileNameWithoutExtension(info.Location); } catch { }
+                }
+                if (!string.IsNullOrEmpty(asm) && !PluginByAssembly.ContainsKey(asm!)) PluginByAssembly[asm!] = label;
+            }
+        }
+        catch { }
+    }
+
+    private static string ResolvePluginLabel(string? assemblyName)
+    {
+        if (string.IsNullOrEmpty(assemblyName)) return "";
+        EnsurePluginMap();
+        return PluginByAssembly.TryGetValue(assemblyName!, out var label) ? label : "";
     }
 
     // ---- Release logging (silent unless an unknown owner folds something; bounded, deduplicated) ----
@@ -416,7 +386,7 @@ internal static class CompatGuard
             for (int i = 0; i < fresh.Count; i++)
             {
                 var t = fresh[i];
-                if (t.Fold == Feature.None) continue;
+                if (t.Fold == TsbFeature.None) continue;
                 string? msg = null;
                 if (_releaseLinesLogged >= ReleaseLogTriggerCap)
                 {
@@ -430,7 +400,11 @@ internal static class CompatGuard
                 else
                 {
                     _releaseLinesLogged++;
-                    msg = "compatibility fallback: unknown Harmony owner '" + t.Owner + "' (assembly '" + (t.Assembly ?? "?") + "') patched " + MethodLabel(t.Method) + " -> folded " + FoldNames(t.Fold);
+                    string plugin = ResolvePluginLabel(t.Assembly);
+                    string origin = plugin.Length > 0
+                        ? "plugin '" + plugin + "', assembly '" + (t.Assembly ?? "?") + "'"
+                        : "assembly '" + (t.Assembly ?? "?") + "'";
+                    msg = "compatibility fallback: unknown Harmony owner '" + t.Owner + "' (" + origin + ") patched " + MethodLabel(t.Method) + " -> folded " + FoldNames(t.Fold);
                 }
                 _log?.LogWarning(msg);
             }
@@ -476,7 +450,8 @@ internal static class CompatGuard
                         ContainersPoolRuntime.LogNote("compat", $"diag simulation: patch failed on {MethodLabel(target)}: {ex.GetType().Name}: {ex.Message}");
                     }
                 }
-                if (matched == 0) ContainersPoolRuntime.LogNote("compat", $"diag simulation: target '{token}' not found among TSB targets");
+                if (matched == 0) matched = TryPatchSimulatedNeighbors(token, prefix);
+                if (matched == 0) ContainersPoolRuntime.LogNote("compat", $"diag simulation: target '{token}' not found among TSB targets or sensitive classes");
             }
         }
         catch (Exception ex)
@@ -495,6 +470,79 @@ internal static class CompatGuard
         if (string.Equals(simple, token, StringComparison.OrdinalIgnoreCase)) return true;
         if (dt.FullName != null && string.Equals(dt.FullName + "." + target.Name, token, StringComparison.OrdinalIgnoreCase)) return true;
         return string.Equals(MethodLabel(target), token, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static readonly (string Name, Type Type)[] DiagSensitiveTypes =
+    {
+        ("InventoryScreen", typeof(InventoryScreen)),
+        ("ItemsPanel", typeof(ItemsPanel)),
+        ("UIScreen", typeof(UIScreen)),
+        ("EquipmentTab", typeof(EquipmentTab)),
+        ("ContainersPanel", typeof(ContainersPanel)),
+        ("ComplexStashPanel", typeof(ComplexStashPanel)),
+        ("SimpleStashPanel", typeof(SimpleStashPanel)),
+        ("InventoryScreenQuickAccessPanel", typeof(InventoryScreenQuickAccessPanel)),
+        ("UIInputNode", typeof(UIInputNode)),
+        ("HealthParametersPanel", typeof(HealthParametersPanel)),
+        ("InventoryScreenHealthPanel", typeof(InventoryScreenHealthPanel)),
+        ("MainQuestUnreadWarning", typeof(MainQuestUnreadWarning)),
+        ("TabGroup", typeof(TabGroup)),
+        ("UIElement", typeof(UIElement)),
+        ("GridView", typeof(GridView)),
+        ("SlotView", typeof(SlotView)),
+        ("SearchableSlotView", typeof(SearchableSlotView)),
+        ("ContainedGridsView", typeof(ContainedGridsView)),
+        ("GeneratedGridsView", typeof(GeneratedGridsView)),
+        ("SearchableItemView", typeof(SearchableItemView)),
+        ("GameObject", typeof(GameObject)),
+    };
+
+    /// <summary>Diagnostic-only: resolves a Type.Method token on sensitive EFT UI classes (not just TSB targets)
+    /// so the method-level fold policy can be exercised for neighbor methods.</summary>
+    private static int TryPatchSimulatedNeighbors(string token, MethodInfo prefix)
+    {
+        int dot = token.LastIndexOf('.');
+        if (dot <= 0 || dot >= token.Length - 1) return 0;
+        string typePart = token.Substring(0, dot);
+        string methodName = token.Substring(dot + 1);
+        int simpleDot = typePart.LastIndexOf('.');
+        string simpleType = simpleDot >= 0 ? typePart.Substring(simpleDot + 1) : typePart;
+        Type? type = null;
+        for (int i = 0; i < DiagSensitiveTypes.Length; i++)
+        {
+            var entry = DiagSensitiveTypes[i];
+            if (string.Equals(entry.Name, simpleType, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry.Type.FullName, typePart, StringComparison.OrdinalIgnoreCase))
+            {
+                type = entry.Type;
+                break;
+            }
+        }
+        if (type == null) return 0;
+        int matched = 0;
+        MethodInfo[] methods;
+        try
+        {
+            methods = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
+        }
+        catch { return 0; }
+        for (int i = 0; i < methods.Length; i++)
+        {
+            var m = methods[i];
+            if (m == null || !string.Equals(m.Name, methodName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (m.IsAbstract || m.IsGenericMethodDefinition || m.ContainsGenericParameters) continue;
+            try
+            {
+                _simulationHarmony!.Patch(m, prefix: new HarmonyMethod(prefix));
+                matched++;
+                ContainersPoolRuntime.LogNote("compat", $"diag simulation: unknown owner 'tsb.diag.simulation' attached to {MethodLabel(m)}");
+            }
+            catch (Exception ex)
+            {
+                ContainersPoolRuntime.LogNote("compat", $"diag simulation: patch failed on {MethodLabel(m)}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+        return matched;
     }
 
     private static void LogLoadedPlugins()
@@ -571,7 +619,9 @@ internal static class CompatGuard
         {
             var a = kv.Value;
             if (a.Unknown) anyUnknown = true;
-            parts.Add($"{kv.Key}[asm={a.Assembly ?? "?"}, pre={a.Pre}, post={a.Post}, transpiler={a.Transpiler}, finalizer={a.Finalizer}, ilmanip={a.IlManip}, {(a.Unknown ? "UNKNOWN" : "known")}]");
+            string? plugin = ResolvePluginLabel(a.Assembly);
+            string pluginPart = plugin.Length > 0 ? "plugin=" + plugin + ", " : "";
+            parts.Add($"{kv.Key}[{pluginPart}asm={a.Assembly ?? "?"}, pre={a.Pre}, post={a.Post}, transpiler={a.Transpiler}, finalizer={a.Finalizer}, ilmanip={a.IlManip}, {(a.Unknown ? "UNKNOWN" : "known")}]");
         }
         return string.Join(", ", parts);
     }
@@ -598,7 +648,7 @@ internal static class CompatGuard
                 shared++;
                 // Non-folded targets (GameWorld.OnGameStarted) only have the __runOriginal postfix guard;
                 // unknown owners there do not trigger fallback.
-                if (anyUnknown && FoldForMethod(method) != Feature.None) unknownSources++;
+                if (anyUnknown && FoldForMethod(method) != TsbFeature.None) unknownSources++;
                 ContainersPoolRuntime.LogNote("compat", $"harmony shared target {MethodLabel(method)}: other owners = {detail}");
             }
             try
@@ -607,7 +657,7 @@ internal static class CompatGuard
                 {
                     if (TargetSet.Contains(method)) continue;
                     var mask = FoldForMethod(method);
-                    if (mask == Feature.None) continue;
+                    if (mask == TsbFeature.None) continue;
                     HarmonyLib.Patches? info;
                     try { info = Harmony.GetPatchInfo(method); } catch { continue; }
                     if (info == null) continue;
@@ -642,7 +692,7 @@ internal static class CompatGuard
         for (int i = 0; i < fresh.Count; i++)
         {
             var t = fresh[i];
-            if (t.Fold == Feature.None) continue;
+            if (t.Fold == TsbFeature.None) continue;
             ContainersPoolRuntime.LogNote("compat", $"auto-fallback: unknown owner '{t.Owner}' (asm={t.Assembly ?? "?"}) on {MethodLabel(t.Method)} -> folded {FoldNames(t.Fold)}");
         }
     }

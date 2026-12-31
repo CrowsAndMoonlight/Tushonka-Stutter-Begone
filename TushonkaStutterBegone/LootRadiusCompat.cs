@@ -40,7 +40,15 @@ internal static class LootRadiusCompat
     internal static bool KnownActive => Detected && Applied;
 
     /// <summary>Feature groups folded while LootRadius compatibility is active (none so far).</summary>
-    internal static CompatGuard.Feature FoldFeatures => CompatGuard.Feature.None;
+    internal static TsbFeature FoldFeatures => TsbFeature.None;
+
+    /// <summary>True for Harmony patches applied from DrakiaXYZ-LootRadius (or its known owner ids).</summary>
+    internal static bool MatchesPatch(string? owner, string? assemblyName)
+        => string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(owner, "xyz.drakia.lootradius", StringComparison.Ordinal)
+            || string.Equals(owner, "LootPanelOpenPatch", StringComparison.Ordinal)
+            || string.Equals(owner, "QuestItemDragPatch", StringComparison.Ordinal)
+            || string.Equals(owner, "DropItemHighlightPatch", StringComparison.Ordinal);
 
     /// <summary>True while TSB must not keep SimpleStashPanel across Gear/Health tab switches.</summary>
     internal static bool DisableSimpleStashTabKeep => KnownActive;

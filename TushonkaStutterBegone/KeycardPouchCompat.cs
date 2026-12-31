@@ -50,8 +50,13 @@ internal static class KeycardPouchCompat
     internal static bool KnownActive => Detected && Applied;
 
     /// <summary>Feature groups folded while Keycard Pouch compatibility is active.</summary>
-    internal static CompatGuard.Feature FoldFeatures =>
-        KnownActive ? (CompatGuard.Feature.GridPool | CompatGuard.Feature.GridViewPool) : CompatGuard.Feature.None;
+    internal static TsbFeature FoldFeatures =>
+        KnownActive ? (TsbFeature.GridPool | TsbFeature.GridViewPool) : TsbFeature.None;
+
+    /// <summary>True for Harmony patches applied from KeycardPouch.Client (or its GUID owner).</summary>
+    internal static bool MatchesPatch(string? owner, string? assemblyName)
+        => string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(owner, OwnerId, StringComparison.Ordinal);
 
     internal static void EnsureApplied()
     {

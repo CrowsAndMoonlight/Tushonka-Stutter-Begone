@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TushonkaStutterBegone</AssemblyName>
     <RootNamespace>TushonkaStutterBegone</RootNamespace>
-    <VersionPrefix>2.1.0</VersionPrefix>
+    <VersionPrefix>2.4.0</VersionPrefix>
     <Version Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)-dev</Version>
     <Version Condition="'$(Diagnostic)' == 'true'">$(VersionPrefix)-diag</Version>
     <Version Condition="'$(Profiling)' != 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)</Version>
@@ -36,6 +36,21 @@
 
   <Target Name="TSBValidateBuildMode" BeforeTargets="BeforeBuild">
     <Error Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' == 'true'" Text="Profiling=true and Diagnostic=true cannot be combined; pick one build mode." />
+  </Target>
+
+  <!-- Single version source: csproj VersionPrefix (+ build-mode suffix) drives Plugin.PluginVersion.
+       Plugin.cs declares partial class Plugin; the generated file supplies the const used by
+       [BepInPlugin] and the loaded log line. -->
+  <Target Name="TSBGeneratePluginVersion" BeforeTargets="BeforeCompile">
+    <PropertyGroup>
+      <_TsbPluginVersionFile>$(IntermediateOutputPath)PluginVersion.g.cs</_TsbPluginVersionFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_TsbPluginVersionFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="// &lt;auto-generated/&gt; Generated from VersionPrefix in TushonkaStutterBegone.csproj.;namespace TushonkaStutterBegone%3B;;public sealed partial class Plugin;{;    public const string PluginVersion = &quot;$(Version)&quot;%3B;}" />
+    <ItemGroup>
+      <Compile Include="$(_TsbPluginVersionFile)" />
+      <FileWrites Include="$(_TsbPluginVersionFile)" />
+    </ItemGroup>
   </Target>
 
   <PropertyGroup Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">

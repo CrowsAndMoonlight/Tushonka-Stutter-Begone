@@ -535,6 +535,14 @@ internal static class Patches
         ContainersPoolRuntime.OnHealthPanelShowFinished(__instance);
     }
 
+#if TSB_PROFILING || TSB_DIAG
+    internal static void HideoutShootingRangeStatusPostfix(bool status)
+    {
+        try { HudKeepAliveRuntime.LogState($"HideoutBattleUIScreenController.OnShootingRangeStatus({status})"); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("diag-shootingrange", ex); }
+    }
+#endif
+
     internal static void WorldStartedPostfix(GameWorld __instance)
     {
 #if TSB_PROFILING

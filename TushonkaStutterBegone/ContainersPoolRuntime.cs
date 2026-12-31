@@ -381,6 +381,26 @@ internal static class ContainersPoolRuntime
     }
 
     /// <summary>
+    /// Called from HudKeepAliveRuntime when the persistent EftBattleUIScreen is driven by a non-raid controller
+    /// (HideoutBattleUIScreenController in the hideout / shooting range). Restores/disarms the HUD keep-alive
+    /// and, if any raid-scope state is still tracked (e.g. the player walked straight from a raid into the
+    /// hideout and its shooting range without opening an inventory screen), runs the full raid-scope reset.
+    /// </summary>
+    internal static void OnNonRaidHudScreen(string reason)
+    {
+        if (!_enabled) return;
+        if (HasTrackedRaidState())
+        {
+            LogNote("hud", $"non-raid battle HUD ({reason}): resetting leftover raid scope");
+            ResetPlayerStateInternal(reason);
+        }
+        else
+        {
+            HudKeepAliveRuntime.OnRaidScopeReset(reason);
+        }
+    }
+
+    /// <summary>
     /// Full raid-UI cleanup + state reset for world transitions, non-raid (lobby/hideout) screen opens and
     /// Initialize. Every TSB keep hook bails while the cleanup runs, so the vanilla Close/Hide paths execute.
     /// </summary>

@@ -25,11 +25,11 @@ public sealed class Plugin : BasePlugin
     public const string PluginGuid = "com.crowsandmoonlight.tushonkastutterbegone";
     public const string PluginName = "Tushonka-Stutter-Begone";
 #if TSB_PROFILING
-    public const string PluginVersion = "1.9.1-dev";
+    public const string PluginVersion = "1.9.2-dev";
 #elif TSB_DIAG
-    public const string PluginVersion = "1.9.1-diag";
+    public const string PluginVersion = "1.9.2-diag";
 #else
-    public const string PluginVersion = "1.9.1";
+    public const string PluginVersion = "1.9.2";
 #endif
 
     public override void Load()
@@ -317,6 +317,22 @@ public sealed class Plugin : BasePlugin
             Diag.Register(harmony, statuses);
             ProfilerRuntime.Initialize(Log, statuses);
         }
+#endif
+#if TSB_PROFILING || TSB_DIAG
+        // Diagnostic-only hook: log the HUD state when the hideout shooting range toggles its HUD panels.
+        try
+        {
+            var hideoutCtrl = AccessTools.Inner(typeof(EftBattleUIScreen), "HideoutBattleUIScreenController");
+            var shootingRange = hideoutCtrl != null ? AccessTools.Method(hideoutCtrl, "OnShootingRangeStatus", new[] { typeof(bool) }) : null;
+            if (shootingRange == null) statuses["diag HideoutBattleUIScreenController.OnShootingRangeStatus"] = "target_not_found";
+            else
+            {
+                harmony.Patch(shootingRange, postfix: new HarmonyMethod(AccessTools.Method(typeof(Patches), nameof(Patches.HideoutShootingRangeStatusPostfix))));
+                statuses["diag HideoutBattleUIScreenController.OnShootingRangeStatus"] = "ok";
+            }
+        }
+        catch (Exception ex) { statuses["diag HideoutBattleUIScreenController.OnShootingRangeStatus"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
+        ContainersPoolRuntime.LogNote("hud", $"diag hook HideoutBattleUIScreenController.OnShootingRangeStatus -> {(statuses.TryGetValue("diag HideoutBattleUIScreenController.OnShootingRangeStatus", out var srs) ? srs : "missing")}");
 #endif
 
         AddComponent<ModRuntime>();

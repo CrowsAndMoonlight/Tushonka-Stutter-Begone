@@ -49,6 +49,67 @@ internal static class HudKeepAliveRuntime
     }
 
     /// <summary>
+    /// True only while the battle UI screen is driven by RaidBattleUIScreenController. The same persistent
+    /// EftBattleUIScreen is also driven by HideoutBattleUIScreenController in the hideout (and its shooting
+    /// range); TSB must never keep the HUD off-canvas there. Any other/unknown controller bails to vanilla.
+    /// </summary>
+    private static bool IsRaidController(EftBattleUIScreen screen)
+    {
+        try
+        {
+            var c = screen._controller;
+            if (c == null) return false;
+            return c is EftBattleUIScreen.RaidBattleUIScreenController;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Diagnostic (dev/diag builds only): log HUD keep-alive state at transition points.</summary>
+    [System.Diagnostics.Conditional("TSB_PROFILING")]
+    [System.Diagnostics.Conditional("TSB_DIAG")]
+    internal static void LogState(string context, UIScreen? screen = null)
+    {
+#if TSB_PROFILING || TSB_DIAG
+        try
+        {
+            var refScreen = _hudRef;
+            bool refAlive = IsAlive(refScreen);
+            bool activeSelf = false, activeInHierarchy = false;
+            float x = 0f, alpha = -1f;
+            if (refAlive)
+            {
+                var go = refScreen!.gameObject;
+                if (go != null)
+                {
+                    activeSelf = go.activeSelf;
+                    activeInHierarchy = go.activeInHierarchy;
+                }
+                x = refScreen.transform.localPosition.x;
+                var cg = _hudCanvasGroup;
+                if (cg != null && cg.Pointer != IntPtr.Zero) alpha = cg.alpha;
+            }
+            string ctrl = "?";
+            try
+            {
+                var s = screen as EftBattleUIScreen ?? (refAlive ? refScreen : null);
+                if (s != null)
+                {
+                    var c = s._controller;
+                    ctrl = c != null ? c.GetType().Name : "null";
+                }
+            }
+            catch (Exception ex) { ctrl = "err:" + ex.GetType().Name; }
+            bool screenAlive = screen != null ? IsAlive(screen) : false;
+            ContainersPoolRuntime.LogNote("hud", $"{context} f={Time.frameCount} ending={_worldEnding} worldAlive={RaidWorldAlive()} moved={_hudMoved} keySet={_hudKey != IntPtr.Zero} refAlive={refAlive} activeSelf={activeSelf} activeInHierarchy={activeInHierarchy} localX={x:F0} alpha={alpha:F2} ctrl={ctrl} screenAlive={screenAlive}");
+        }
+        catch { }
+#endif
+    }
+
+    /// <summary>
     /// Undo a TSB off-canvas HUD hide before the world/UI is reused: restore the canvas position and
     /// deactivate the root, which is exactly the state vanilla UIScreen.HideGameObject would have left.
     /// If the HUD was not moved there is nothing to do (it is either shown on-canvas or already hidden).
@@ -85,6 +146,7 @@ internal static class HudKeepAliveRuntime
         var world = _worldRef;
         if (world == null) return;
         if (RaidWorldAlive()) return;
+        LogState("Tick: tracked raid world dead -> restore/reset");
         _worldEnding = true;
         RestoreHudForWorldEnd("world-lost");
         Reset();
@@ -98,6 +160,7 @@ internal static class HudKeepAliveRuntime
     internal static void OnRaidScopeReset(string reason)
     {
         if (!_enabled) return;
+        LogState($"OnRaidScopeReset({reason}) enter");
         _worldEnding = true;
         RestoreHudForWorldEnd(reason);
         Reset();
@@ -106,12 +169,14 @@ internal static class HudKeepAliveRuntime
     /// <summary>Called on GameWorld.OnGameStarted (raid world) and as a fallback.</summary>
     internal static void OnWorldStarted(GameWorld? world)
     {
+        LogState("OnWorldStarted enter");
         _worldEnding = false;
         // Fallback if the player jumped worlds without a non-raid screen open: never start a new raid world
         // with a HUD left off-canvas.
         RestoreHudForWorldEnd("world-start");
         Reset();
         if (_enabled && world != null && world.Pointer != IntPtr.Zero) _worldRef = world;
+        LogState("OnWorldStarted exit");
     }
 
     private static bool RaidWorldAlive()
@@ -137,25 +202,37 @@ internal static class HudKeepAliveRuntime
     /// </summary>
     internal static bool TryKeepOnHide(UIScreen? screen)
     {
-        if (!_enabled || _worldEnding || screen is not EftBattleUIScreen) return false;
+        if (screen is not EftBattleUIScreen eb) return false;
+        LogState("hide enter", eb);
+        if (!_enabled || _worldEnding) return false;
         try
         {
-            if (!RaidWorldAlive() || !IsAlive(screen)) return false;
-            if (_hudKey != IntPtr.Zero && screen.Pointer != _hudKey) return false;
-            if (!screen.gameObject.activeSelf) return false;
-            if (_hudMoved) return true; // already hidden off-canvas
+            if (!IsRaidController(eb))
+            {
+                // HideoutBattleUIScreenController (hideout / shooting range) or unknown controller: TSB must
+                // not keep the HUD off-canvas outside a raid. Run the raid-scope reset (restores/deactivates
+                // any stale off-canvas HUD and cleans leftover raid UI) and let vanilla HideGameObject run.
+                LogState("hide: non-raid controller -> raid-scope reset + vanilla hide", eb);
+                ContainersPoolRuntime.OnNonRaidHudScreen("non-raid-hud-hide");
+                return false;
+            }
+            if (!RaidWorldAlive() || !IsAlive(eb)) { LogState("hide bail: world/screen dead", eb); return false; }
+            if (_hudKey != IntPtr.Zero && eb.Pointer != _hudKey) { LogState("hide bail: key mismatch", eb); return false; }
+            if (!eb.gameObject.activeSelf) { LogState("hide bail: already inactive", eb); return false; }
+            if (_hudMoved) { LogState("hide: already off-canvas -> skip vanilla again", eb); return true; } // already hidden off-canvas
 
             if (_hudKey == IntPtr.Zero)
             {
-                _hudKey = screen.Pointer;
-                _hudRef = (EftBattleUIScreen)screen;
+                _hudKey = eb.Pointer;
+                _hudRef = eb;
                 _hudCanvasGroup = null;
             }
 
-            var tr = screen.transform;
+            var tr = eb.transform;
             _hudHomeLocalPos = tr.localPosition;
             tr.localPosition = _hudHomeLocalPos + new Vector3(OffCanvasOffset, 0f, 0f);
             _hudMoved = true;
+            LogState("hide -> off-canvas (vanilla HideGameObject skipped)", eb);
             ContainersPoolRuntime.LogOnce("hud-keep-hide", "keep-alive: raid HUD hide replaced by off-canvas move");
             return true;
         }
@@ -172,28 +249,40 @@ internal static class HudKeepAliveRuntime
     /// </summary>
     internal static bool TryKeepOnShow(UIScreen? screen)
     {
-        if (!_enabled || _worldEnding || screen is not EftBattleUIScreen) return false;
+        if (screen is not EftBattleUIScreen eb) return false;
+        LogState("show enter", eb);
+        if (!_enabled || _worldEnding) return false;
         try
         {
-            if (!RaidWorldAlive() || !IsAlive(screen)) return false;
+            if (!IsRaidController(eb))
+            {
+                // Hideout / shooting-range HUD show: restore any stale off-canvas HUD + clean raid scope,
+                // then let vanilla ShowGameObject run (SetActive(true) + SoftShow).
+                LogState("show: non-raid controller -> raid-scope reset + vanilla show", eb);
+                ContainersPoolRuntime.OnNonRaidHudScreen("non-raid-hud-show");
+                return false;
+            }
+            if (!RaidWorldAlive() || !IsAlive(eb)) { LogState("show bail: world/screen dead", eb); return false; }
 
             if (_hudKey == IntPtr.Zero)
             {
-                // First HUD show of the raid: remember the instance and let the normal show run.
-                _hudKey = screen.Pointer;
-                _hudRef = (EftBattleUIScreen)screen;
+                // First raid HUD show of the raid: remember the instance and let the normal show run.
+                _hudKey = eb.Pointer;
+                _hudRef = eb;
                 _hudCanvasGroup = null;
+                LogState("show: first raid HUD instance tracked -> vanilla show", eb);
                 return false;
             }
-            if (screen.Pointer != _hudKey) return false;
-            if (!_hudMoved) return false; // normal show after a non-kept hide
+            if (eb.Pointer != _hudKey) { LogState("show bail: key mismatch", eb); return false; }
+            if (!_hudMoved) { LogState("show: not moved -> vanilla show", eb); return false; } // normal show after a non-kept hide
 
-            var tr = screen.transform;
-            if (!screen.gameObject.activeSelf)
+            var tr = eb.transform;
+            if (!eb.gameObject.activeSelf)
             {
                 // The root was deactivated behind our back: restore it and let the normal show run.
                 tr.localPosition = _hudHomeLocalPos;
                 _hudMoved = false;
+                LogState("show: root inactive behind our back -> restored pos, vanilla show", eb);
                 return false;
             }
 
@@ -205,7 +294,7 @@ internal static class HudKeepAliveRuntime
                 var cg = _hudCanvasGroup;
                 if (cg == null || cg.Pointer == IntPtr.Zero)
                 {
-                    cg = screen.gameObject.GetComponent<CanvasGroup>();
+                    cg = eb.gameObject.GetComponent<CanvasGroup>();
                     _hudCanvasGroup = cg;
                 }
                 if (cg != null && cg.Pointer != IntPtr.Zero)
@@ -217,6 +306,7 @@ internal static class HudKeepAliveRuntime
             }
             catch { }
 
+            LogState("show -> restored on-canvas (vanilla ShowGameObject skipped)", eb);
             ContainersPoolRuntime.LogOnce("hud-keep-show", "keep-alive: raid HUD show replaced by position restore");
             return true;
         }

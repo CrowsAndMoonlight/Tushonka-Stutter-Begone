@@ -96,7 +96,7 @@ internal static class HudKeepAliveRuntime
                 }
                 x = refScreen.transform.localPosition.x;
                 var cg = _hudCanvasGroup;
-                if (cg != null && cg.Pointer != IntPtr.Zero) alpha = cg.alpha;
+                if (cg != null && cg.Pointer != IntPtr.Zero && cg.m_CachedPtr != IntPtr.Zero) alpha = cg.alpha;
             }
             string ctrl = "?";
             try
@@ -323,12 +323,12 @@ internal static class HudKeepAliveRuntime
             try
             {
                 var cg = _hudCanvasGroup;
-                if (cg == null || cg.Pointer == IntPtr.Zero)
+                if (cg == null || cg.Pointer == IntPtr.Zero || cg.m_CachedPtr == IntPtr.Zero)
                 {
                     cg = eb.gameObject.GetComponent<CanvasGroup>();
                     _hudCanvasGroup = cg;
                 }
-                if (cg != null && cg.Pointer != IntPtr.Zero)
+                if (cg != null && cg.Pointer != IntPtr.Zero && cg.m_CachedPtr != IntPtr.Zero)
                 {
                     if (cg.alpha < 0.999f) cg.alpha = 1f;
                     if (!cg.blocksRaycasts) cg.blocksRaycasts = true;

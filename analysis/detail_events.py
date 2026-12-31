@@ -28,6 +28,9 @@ def pick_file():
 
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 and os.path.exists(sys.argv[1]) else pick_file()
+    if path is None:
+        print("no event files")
+        return
     wanted = set(sys.argv[2:]) if len(sys.argv) > 2 else None
     records = load(path)
     events = [r for r in records if r.get("type") == "inventory_event"]
@@ -61,7 +64,6 @@ def main():
         for c in ev.get("calls", []):
             print(f"  call {c.get('name')} top={c.get('topLevel')} ms={c.get('ms')} frames={c.get('frameStart')}->{c.get('frameEnd')} err={c.get('error')}")
         print(f"  {'frame':>6} {'tMs':>9} {'dtMs':>8} {'wallMs':>8} {'mainMs':>8} {'gc':>4} {'heapMB':>9} {'stagesTot':>9} {'outside':>7}  topStages")
-        prev_heap = None
         for fr in ev.get("frames", []):
             h = fr.get("heapMB", 0)
             stages = fr.get("stages") or []
@@ -72,7 +74,6 @@ def main():
                 f"  {fr.get('frame', 0):>6} {fr.get('tMs', 0):>9.2f} {fr.get('dtMs', 0):>8.2f} {fr.get('wallMs', 0):>8.2f} {fr.get('mainMs', 0):>8.2f} "
                 f"{fr.get('gc', 0):>4} {h:>9.2f} {(total if total is not None else -1):>9.2f} {(outside if outside is not None else -1):>7.2f}  {stage_text}"
             )
-            prev_heap = h
 
 
 if __name__ == "__main__":

@@ -1191,13 +1191,19 @@ internal static class ContainersPoolRuntime
         // reset on the next frame so every off-canvas root / kept panel returns to the vanilla state.
         if (_suspendResetPending)
         {
+            var trackedWorld = _worldRef;
             LogNote("world", "circuit breaker tripped -> full raid-scope reset (keep-alive falls back to vanilla)");
             ResetPlayerStateInternal("circuit-breaker");
+            // Still in the raid: keep the world reference so the liveness watchdog and any still-enabled
+            // keep features stay raid-scope aware for the rest of this raid.
+            if (IsWorldAlive(trackedWorld)) _worldRef = trackedWorld;
         }
-        // State-integrity sweep: drop keep/move flags whose tracked component is already dead.
-        if (_screenKept || _screenMoved || _itemsPanelMoved || _equipTabMoved || _healthParamsMoved
-            || _healthPanelMoved || _complexPanelMoved || _corpseHeld || _complexPanelKey != IntPtr.Zero
-            || _screenWarmMoved || _playerEquipmentTabAlive)
+        // State-integrity sweep (throttled; recovery check, not a per-frame hot path): drop keep/move flags
+        // whose tracked component is already dead.
+        if ((Time.frameCount & 7) == 0
+            && (_screenKept || _screenMoved || _itemsPanelMoved || _equipTabMoved || _healthParamsMoved
+                || _healthPanelMoved || _complexPanelMoved || _corpseHeld || _complexPanelKey != IntPtr.Zero
+                || _screenWarmMoved || _playerEquipmentTabAlive))
             SweepDeadTrackedObjects();
         // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.
         if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
@@ -2279,7 +2285,7 @@ internal static class ContainersPoolRuntime
             if (!_worldEnding) _suspendResetPending = true;
         }
         _errorTotalSinceReset++;
-        if (_errorTotalSinceReset >= KeepSuspendErrorThreshold)
+        if (_errorTotalSinceReset == KeepSuspendErrorThreshold)
         {
             _keepSuspended = true;
             if (!_worldEnding) _suspendResetPending = true;
@@ -2455,7 +2461,7 @@ internal static class ContainersPoolRuntime
         try
         {
             var cg = _screenCanvasGroup;
-            if (cg != null && cg.Pointer != IntPtr.Zero) return cg;
+            if (IsAliveComp(cg)) return cg;
             cg = screen.gameObject.GetComponent<CanvasGroup>();
             _screenCanvasGroup = cg;
             return cg;
@@ -3456,11 +3462,6 @@ internal static class ContainersPoolRuntime
     }
 
     /// <summary>
-    /// For LiveGearPreviewCompat's prefix on LiveGearPreview.Patches.OnEquipmentTabShow: returns the
-    /// player ItemsPanel only while TSB's deploy prebuild is running EquipmentTab.Show for that tab,
-    /// so the preview is built with inRaid=true instead of menu mode (ScreenController not set yet).
-    /// </summary>
-    /// <summary>
     /// Defensive recovery for EFT's rare "Collection was modified" exception from GridView.PrepareItems
     /// during a searchable-container search completion. The vanilla loop aborts after creating the first
     /// views, leaving later items without GridItemViews until the container is reopened. A Harmony
@@ -3501,6 +3502,10 @@ internal static class ContainersPoolRuntime
             if (list == null) return 0;
             var views = gv.ItemViews;
             var itemUi = gv._itemUiContext;
+            // GridView._itemOwner is the owner PrepareItems itself passes to CreateItemView; reuse it so
+            // repaired item views are fully interactive instead of being created with a null owner.
+            IItemOwner? itemOwner = null;
+            try { itemOwner = gv._itemOwner; } catch { }
             int n = list.Count;
             if (n <= 0) return 0;
             var items = new Item[n];
@@ -3525,7 +3530,7 @@ internal static class ContainersPoolRuntime
                     Grid = gv,
                     Item = item,
                     ItemUiContext = itemUi!,
-                    ItemOwner = null!,
+                    ItemOwner = itemOwner!,
                 });
                 queued++;
             }
@@ -5530,7 +5535,6 @@ internal static class ContainersPoolRuntime
                             if (d2 != null) remaining += d2.Count;
                         }
                         if (remaining > 0) return true;
-                        // Only the just-skipped keys of this grid none; check the current grid's leftover too.
                         if (dict.Count > 0) return true;
                     }
                 }

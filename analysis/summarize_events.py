@@ -1,7 +1,6 @@
 import glob
 import json
 import os
-import statistics
 import sys
 
 DEFAULT_DIR = r"C:\SPT\Tushonka-Stutter-Begone"

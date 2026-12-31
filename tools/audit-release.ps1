@@ -75,7 +75,7 @@ try {
     }
 
     $csFiles = @(Get-ChildItem -LiteralPath $tmp -Recurse -Filter *.cs)
-    $text = (($csFiles | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }) -join "`n")
+    $text = (($csFiles | ForEach-Object { Get-Content -Raw -Encoding UTF8 -LiteralPath $_.FullName }) -join "`n")
     $lines = $text -split "`r?`n"
 
     # 1. Types

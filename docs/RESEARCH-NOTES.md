@@ -19,8 +19,8 @@ not repeated. Numbers are from single runs (indicative, not statistically rigoro
   `telem.exe explain/timeline/waits/probe/gpuprobe/alloc/bench`). TSB's own profiler/event-log writer
   (`ProfilerRuntime.cs`, `EventLogWriter.cs`, `Models.cs`, `Diag.cs`, `analysis/*.py`, the
   `-p:Profiling=true` build and `TSB_PROFILING` timers/hooks) was retired.
-- **Version/config:** single source `<VersionPrefix>` in `TushonkaStutterBegone.csproj` (currently 2.5.0;
-  the build generates `PluginVersion.g.cs` for `2.5.0` / `2.5.0-diag`). Plugin GUID
+- **Version/config:** single source `<VersionPrefix>` in `TushonkaStutterBegone.csproj` (currently 2.6.0;
+  the build generates `PluginVersion.g.cs` for `2.6.0` / `2.6.0-diag`). Plugin GUID
   `com.crowsandmoonlight.tushonkastutterbegone`; repository/source/license links embedded as
   `AssemblyMetadata` attributes. Release config keys: `General\Enabled`, `General\Prewarm`,
   `General\DeferredBudgetMs` (clamped 0.2-5.0, default 1.0), `Compatibility\AutoFallback`; the
@@ -1050,6 +1050,12 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   - `LogNote`/`LogInfo`/`LogOnce` (TSB_DIAG only) now also call `TelemetryBridge.EmitLog(context, message)` -> `TelemetryBus.EmitEvent("tsb-log", context, {context, message})`, so TSB transitions appear QPC/frame-stamped in `events.jsonl` and `telem timeline`/`explain`/`REPORT.html`. Release builds contain none of this code.
 - Audit updated: `tools/audit-release.ps1` now also rejects `TelemetryBridge`, `BuildTelemetrySnapshot`, `OdtTelemetry`, `ODT-Telemetry`, `TelemetryBus`, `tsb-log` (decompiled and binary scans).
 - Verification (clean source): release build 145,408 bytes SHA256 `4217B4F3C621C6E82F5B62C5AC7E14C1736C56907487E299E18BBA87FD7B13E4`; diagnostic build 200,192 bytes SHA256 `C198725D77D7BE0EAE6660FDCF82BE9D39854E09A654142F0D27C7AA2C8BF3AA`; both 0 warnings/0 errors; tests 17/17; updated release audit PASS 16/16 (`-ExpectedVersion 2.5.0`); `spt-il2cpp-doctor scan` CLEAN. The release hash differs from the published 2.5.0 DLL only by removed profiling metadata (the `[Conditional("TSB_PROFILING")]` attributes, the dead `NoteFirstOpenContext` method/call and the empty `OnApplicationQuit` method); no runtime behavior change. In-game validation with Telemetry installed is pending (Telemetry is installed separately when profiling runs).
+
+### v2.6.0 release: Telemetry profiling migration
+
+- Version bump 2.5.0 -> 2.6.0 for the profiling/tooling release: in-mod profiler retired, diagnostic-only optional SPT-Telemetry bridge added; release runtime behavior unchanged from 2.5.0 (release diff is only removed profiling metadata/dead profiling code).
+- Builds: release **145,408 bytes** SHA256 `5DD99220AF14A39EE068EA7893C0970831BECFD85299382750F957446C54A01A`; diagnostic **200,192 bytes** SHA256 `85F4F1174DDFAD2117607EDAE37C73BDD7691A689A84E492B20F86D48B03C64C`; both 0 warnings/0 errors. Tests 17/17; updated release audit PASS 16/16 (`-ExpectedVersion 2.6.0`); `spt-il2cpp-doctor scan` CLEAN.
+- Release ZIP `Tushonka-Stutter-Begone-2.6.0.zip`: **67,102 bytes** SHA256 `84388CF78D57045AD89031FA133EF65578CA7AD95C39041D1B336B3D9A0EB7A5`; entries `BepInEx/plugins/Tushonka-Stutter-Begone/TushonkaStutterBegone.dll` (145,408 bytes, matches build), `LICENSE`, `README.md`; `testzip` OK. No `-dev`/profiling prerelease for 2.6.0 (the `v2.5.0-dev` release was the last profiling build; profiling now uses SPT-Telemetry).
 
 ## Useful tools (outside repo, in temp)
 

@@ -23,6 +23,7 @@ internal static class HudKeepAliveRuntime
     private const float OffCanvasOffset = 100000f;
 
     private static bool _enabled;
+    private static bool _hooksOk = true;
     private static bool _worldEnding;
     private static GameWorld? _worldRef;
     private static IntPtr _hudKey;
@@ -36,6 +37,12 @@ internal static class HudKeepAliveRuntime
         _enabled = enabled;
         _worldEnding = false;
         Reset();
+    }
+
+    /// <summary>Fail-closed gate: HUD keep only engages when all keep-alive hooks applied.</summary>
+    internal static void SetHooksOk(bool ok)
+    {
+        _hooksOk = ok;
     }
 
     private static void Reset()
@@ -127,10 +134,10 @@ internal static class HudKeepAliveRuntime
                 {
                     if (hud.gameObject != null && hud.gameObject.activeSelf) hud.gameObject.SetActive(false);
                 }
-                catch (Exception ex) { ContainersPoolRuntime.NoteError("hud-world-end-deactivate", ex); }
+                catch (Exception ex) { ContainersPoolRuntime.LogError("hud-world-end-deactivate", ex); }
             }
         }
-        catch (Exception ex) { ContainersPoolRuntime.NoteError("hud-world-end", ex); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("hud-world-end", ex); }
         _hudMoved = false;
         ContainersPoolRuntime.LogNote("hud", $"raid HUD keep-alive state restored/deactivated ({reason})");
     }
@@ -216,6 +223,18 @@ internal static class HudKeepAliveRuntime
                 ContainersPoolRuntime.OnNonRaidHudScreen("non-raid-hud-hide");
                 return false;
             }
+            if (!_hooksOk || !ContainersPoolRuntime.KeepOptimizationsAllowed || ContainersPoolRuntime.ErrorsTripped(ContainersPoolRuntime.GuardFeature.HudKeepHide))
+            {
+                // Keep-alive disabled (hook gate / circuit breaker): restore any off-canvas move first so the
+                // vanilla hide runs on an on-canvas root, then let vanilla HideGameObject run.
+                if (_hudMoved)
+                {
+                    eb.transform.localPosition = _hudHomeLocalPos;
+                    _hudMoved = false;
+                    LogState("hide: keep disabled -> restored on-canvas, vanilla hide", eb);
+                }
+                return false;
+            }
             if (!RaidWorldAlive() || !IsAlive(eb)) { LogState("hide bail: world/screen dead", eb); return false; }
             if (_hudKey != IntPtr.Zero && eb.Pointer != _hudKey) { LogState("hide bail: key mismatch", eb); return false; }
             if (!eb.gameObject.activeSelf) { LogState("hide bail: already inactive", eb); return false; }
@@ -238,7 +257,7 @@ internal static class HudKeepAliveRuntime
         }
         catch (Exception ex)
         {
-            ContainersPoolRuntime.NoteError("hud-keep-hide", ex);
+            ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.HudKeepHide, ex);
             return false;
         }
     }
@@ -260,6 +279,18 @@ internal static class HudKeepAliveRuntime
                 // then let vanilla ShowGameObject run (SetActive(true) + SoftShow).
                 LogState("show: non-raid controller -> raid-scope reset + vanilla show", eb);
                 ContainersPoolRuntime.OnNonRaidHudScreen("non-raid-hud-show");
+                return false;
+            }
+            if (!_hooksOk || !ContainersPoolRuntime.KeepOptimizationsAllowed || ContainersPoolRuntime.ErrorsTripped(ContainersPoolRuntime.GuardFeature.HudKeepShow))
+            {
+                // Keep-alive disabled (hook gate / circuit breaker): never let vanilla show run on an
+                // off-canvas root; restore the position and let vanilla ShowGameObject run.
+                if (_hudMoved)
+                {
+                    eb.transform.localPosition = _hudHomeLocalPos;
+                    _hudMoved = false;
+                    LogState("show: keep disabled -> restored on-canvas, vanilla show", eb);
+                }
                 return false;
             }
             if (!RaidWorldAlive() || !IsAlive(eb)) { LogState("show bail: world/screen dead", eb); return false; }
@@ -312,7 +343,7 @@ internal static class HudKeepAliveRuntime
         }
         catch (Exception ex)
         {
-            ContainersPoolRuntime.NoteError("hud-keep-show", ex);
+            ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.HudKeepShow, ex);
             return false;
         }
     }

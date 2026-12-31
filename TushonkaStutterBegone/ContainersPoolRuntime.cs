@@ -1,4 +1,6 @@
+using System.Reflection;
 using BepInEx.Logging;
+using HarmonyLib;
 using EFT;
 using EFT.Achievements;
 using EFT.CameraControl;
@@ -129,6 +131,32 @@ internal static class ContainersPoolRuntime
 
     private static ManualLogSource? _log;
     private static bool _enabled;
+    // Fail-closed gate: true only when every keep-alive prerequisite hook applied cleanly.
+    private static bool _keepHooksOk = true;
+    // Circuit breaker: failures are counted per feature id in every build (silently in release, no
+    // strings). A feature that keeps failing disables its optimization until the next raid start; too
+    // many failures in one raid suspend all keep-alive optimizations so EFT's vanilla paths run unimpeded.
+    private const int ErrorTripThreshold = 3;
+    private const int KeepSuspendErrorThreshold = 20;
+    internal enum GuardFeature
+    {
+        DecideKeep, ItemsFakeClose, PrebuildWarningSkip, PrebuildWarningClose, TabSelection, TrySwitchTab,
+        QuickInputClose, QuickShowSkip, QuickShowPost, QuickHideKeep, QuickAnimHide,
+        KeepHealthParamsClose, KeepHealthParamsShow, HealthParamsShowPost,
+        KeepHealthPanelClose, KeepHealthPanelShow, HealthPanelShowPost,
+        KeepScreenClose, FastShow, KeepScreenHide, KeepScreenShow,
+        ItemsOpenRequest, KeepContainersShow, KeepContainersClose, CorpseContainersKeep,
+        SimpleShowSkip, SimpleShowPost, SimpleCloseKeep,
+        ComplexShowEnter, FastComplexShow, ComplexShowPost, ComplexUnconfigureSkip, KeepComplexClose,
+        KeepEquipmentShow, KeepEquipmentHide, KeepEquipmentClose,
+        HudKeepHide, HudKeepShow,
+    }
+    private const int GuardFeatureCount = (int)GuardFeature.HudKeepShow + 1;
+    private static readonly int[] FeatureErrorCounts = new int[GuardFeatureCount];
+    private static readonly bool[] FeatureTripped = new bool[GuardFeatureCount];
+    private static int _errorTotalSinceReset;
+    private static bool _keepSuspended;
+    private static bool _suspendResetPending;
     // Sticky from GameWorld.Dispose cleanup until the next GameWorld.OnGameStarted (or Initialize):
     // while true every TSB keep/intercept hook bails so EFT's vanilla teardown/close paths run, and
     // Tick does not prewarm/track anything outside a raid world.
@@ -322,7 +350,7 @@ internal static class ContainersPoolRuntime
         _enabled = enabled;
         _worldEnding = false;
         _prewarmEnabled = prewarmEnabled;
-        _deferredItemViewBudgetMs = Math.Clamp(deferredBudgetMs, 0.2, 5.0);
+        _deferredItemViewBudgetMs = double.IsFinite(deferredBudgetMs) ? Math.Clamp(deferredBudgetMs, 0.2, 5.0) : DefaultDeferredItemViewBudgetMs;
         _prewarmScheduled = false;
         _prewarmDelay = 0;
         _prewarmCursor = 0;
@@ -331,8 +359,137 @@ internal static class ContainersPoolRuntime
         Pool.Clear();
         PrewarmQueues.Clear();
         PrewarmPanels.Clear();
+        ResetErrorGuards();
         ResetPlayerStateInternal("initialize");
     }
+
+    internal static void EnableKeepAlive(bool hooksOk)
+    {
+        _keepHooksOk = hooksOk;
+        LogNote("hooks", $"keep-alive hook set -> {(hooksOk ? "ok" : "disabled (falling back to vanilla)")}");
+    }
+
+    private static bool KeepReady => _enabled && _keepHooksOk && !_keepSuspended;
+
+    internal static bool KeepOptimizationsAllowed => KeepReady;
+
+    internal static bool ErrorsTripped(GuardFeature feature) => FeatureTripped[(int)feature];
+
+    private static void ResetErrorGuards()
+    {
+        Array.Clear(FeatureErrorCounts, 0, FeatureErrorCounts.Length);
+        Array.Clear(FeatureTripped, 0, FeatureTripped.Length);
+        _errorTotalSinceReset = 0;
+        _keepSuspended = false;
+        _suspendResetPending = false;
+    }
+
+    /// <summary>
+    /// State-integrity sweep: if a persistent component TSB tracks was destroyed or replaced behind its
+    /// back (another mod, an EFT teardown path), drop the stale keep/move flags now instead of holding
+    /// them until the next world reset.
+    /// </summary>
+    private static void SweepDeadTrackedObjects()
+    {
+        try
+        {
+            if (_screenKept && !IsScreenAlive(_screenRef))
+            {
+                LogNote("keep-alive", "state sweep: kept raid screen is dead -> flush");
+                FlushKeptScreen(_screenRef, "dead-sweep");
+            }
+            if (_screenMoved && !IsScreenAlive(_screenRef))
+            {
+                LogNote("keep-alive", "state sweep: moved raid screen is dead -> clear");
+                _screenMoved = false;
+                _screenHomeLocalPos = default;
+            }
+            if (_itemsPanelMoved && !IsPanelAlive(_itemsPanelRef))
+            {
+                LogNote("keep-alive", "state sweep: moved ItemsPanel is dead -> clear");
+                _itemsPanelMoved = false;
+                _itemsPanelHomeLocalPos = default;
+            }
+            if (_equipTabMoved && !IsAliveTab(_playerEquipmentTabRef))
+            {
+                LogNote("keep-alive", "state sweep: moved EquipmentTab is dead -> clear");
+                _equipTabMoved = false;
+                _equipTabHomeLocalPos = default;
+            }
+            if (_healthParamsMoved && !IsAliveComp(_healthParamsRef))
+            {
+                _healthParamsMoved = false;
+                _healthParamsHome = default;
+            }
+            if (_healthPanelMoved && !IsAliveComp(_healthPanelRef))
+            {
+                _healthPanelMoved = false;
+                _healthPanelHome = default;
+            }
+            if (_complexPanelMoved && !IsAliveComp(_complexPanelRef))
+            {
+                _complexPanelMoved = false;
+                _complexPanelHomeLocalPos = default;
+            }
+            if (_screenWarmMoved && !IsScreenAlive(_screenPrewarmRef))
+            {
+                LogNote("keep-alive", "state sweep: prewarmed screen is dead -> clear");
+                RestoreScreenWarmIfNeeded();
+            }
+            if ((_corpseHeld || _complexPanelKey != IntPtr.Zero) && !IsAliveComp(_complexPanelRef))
+            {
+                LogNote("corpse", "state sweep: tracked corpse panel is dead -> tear down corpse UI state");
+                TearDownCorpseUiForReset("dead-sweep");
+            }
+            if (_playerEquipmentTabAlive && !IsAliveTab(_playerEquipmentTabRef))
+            {
+                LogNote("keep-alive", "state sweep: tracked player EquipmentTab is dead");
+                _playerEquipmentTabAlive = false;
+            }
+        }
+        catch (Exception ex) { LogError("state-sweep", ex); }
+    }
+
+#if TSB_PROFILING || TSB_DIAG
+    private static bool _harmonyReportLogged;
+
+    /// <summary>Diagnostic builds only: log TSB-patched methods that another mod also patches.</summary>
+    private static void LogForeignHarmonyOwners()
+    {
+        if (_harmonyReportLogged) return;
+        _harmonyReportLogged = true;
+        try
+        {
+            int shared = 0;
+            foreach (var method in Harmony.GetAllPatchedMethods())
+            {
+                var info = Harmony.GetPatchInfo(method);
+                if (info == null || info.Owners == null || info.Owners.Count == 0) continue;
+                bool tsbOwns = false;
+                List<string>? others = null;
+                foreach (var owner in info.Owners)
+                {
+                    if (IsTsbHarmonyId(owner)) tsbOwns = true;
+                    else (others ??= new List<string>()).Add(owner ?? "?");
+                }
+                if (!tsbOwns || others == null) continue;
+                shared++;
+                string typeName = method.DeclaringType != null ? method.DeclaringType.Name : "?";
+                LogNote("compat", $"harmony shared target {typeName}.{method.Name}: other owners = {string.Join(", ", others)}");
+            }
+            LogNote("compat", $"harmony conflict report: {shared} TSB target(s) also patched by other mods");
+        }
+        catch (Exception ex) { LogError("harmony-report", ex); }
+    }
+
+    private static bool IsTsbHarmonyId(string? id)
+    {
+        return id == Plugin.PluginGuid
+            || id == Plugin.PluginGuid + ".dynamicmaps"
+            || id == Plugin.PluginGuid + ".healthyinventory"
+            || id == Plugin.PluginGuid + ".livegearpreview";
+    }
+#endif
 
     private static bool IsWorldAlive(GameWorld? world)
     {
@@ -389,15 +546,19 @@ internal static class ContainersPoolRuntime
     internal static void OnNonRaidHudScreen(string reason)
     {
         if (!_enabled) return;
-        if (HasTrackedRaidState())
+        try
         {
-            LogNote("hud", $"non-raid battle HUD ({reason}): resetting leftover raid scope");
-            ResetPlayerStateInternal(reason);
+            if (HasTrackedRaidState())
+            {
+                LogNote("hud", $"non-raid battle HUD ({reason}): resetting leftover raid scope");
+                ResetPlayerStateInternal(reason);
+            }
+            else
+            {
+                HudKeepAliveRuntime.OnRaidScopeReset(reason);
+            }
         }
-        else
-        {
-            HudKeepAliveRuntime.OnRaidScopeReset(reason);
-        }
+        catch (Exception ex) { LogError("non-raid-hud-" + reason, ex); }
     }
 
     /// <summary>
@@ -413,13 +574,13 @@ internal static class ContainersPoolRuntime
         {
             // HUD keep-alive is raid-world scoped too: restore/deactivate any off-canvas HUD and disarm
             // it while entering a non-raid (hideout/lobby/menu) world. Idempotent with OnWorldStarted.
-            try { HudKeepAliveRuntime.OnRaidScopeReset(reason); } catch (Exception ex) { NoteError("reset-hud-" + reason, ex); }
+            try { HudKeepAliveRuntime.OnRaidScopeReset(reason); } catch (Exception ex) { LogError("reset-hud-" + reason, ex); }
             if (_enabled) CleanupRaidUiForReset(reason);
         }
-        catch (Exception ex) { NoteError("reset-ui-" + reason, ex); }
+        catch (Exception ex) { LogError("reset-ui-" + reason, ex); }
         finally
         {
-            try { ClearTrackedState(); } catch (Exception ex) { NoteError("reset-state-" + reason, ex); }
+            try { ClearTrackedState(); } catch (Exception ex) { LogError("reset-state-" + reason, ex); }
             _worldEnding = prevEnding;
         }
     }
@@ -442,7 +603,7 @@ internal static class ContainersPoolRuntime
         _hiSkipClosePostfix = false;
 
         // 1. Undo every off-canvas move first: a vanilla Close/Hide deactivates roots but never moves them.
-        try { RestoreScreenWarmIfNeeded(); } catch (Exception ex) { NoteError("reset-warm-" + reason, ex); }
+        try { RestoreScreenWarmIfNeeded(); } catch (Exception ex) { LogError("reset-warm-" + reason, ex); }
         RestoreMovedScreenIfNeeded();
         RestoreItemsPanelIfNeeded();
         RestoreMovedEquipmentTabIfNeeded();
@@ -450,14 +611,14 @@ internal static class ContainersPoolRuntime
         RestoreComplexPanelIfNeeded();
 
         // 2. Corpse loot UI (held / prewarmed / tracked ComplexStashPanel + TSB EquipmentTab clone).
-        try { TearDownCorpseUiForReset(reason); } catch (Exception ex) { NoteError("reset-corpse-" + reason, ex); }
+        try { TearDownCorpseUiForReset(reason); } catch (Exception ex) { LogError("reset-corpse-" + reason, ex); }
 
         // 3. Raid InventoryScreen, player ItemsPanel and every child panel TSB kept alive.
-        try { ClosePlayerUiForReset(reason); } catch (Exception ex) { NoteError("reset-player-" + reason, ex); }
+        try { ClosePlayerUiForReset(reason); } catch (Exception ex) { LogError("reset-player-" + reason, ex); }
 
         // 4. Pooled slot views still waiting for their deferred close: close them now so none stays active
         //    when the persistent panels are reused next raid.
-        try { ClosePendingPoolViewsForReset(); } catch (Exception ex) { NoteError("reset-pool-" + reason, ex); }
+        try { ClosePendingPoolViewsForReset(); } catch (Exception ex) { LogError("reset-pool-" + reason, ex); }
     }
 
     /// <summary>
@@ -497,7 +658,7 @@ internal static class ContainersPoolRuntime
                 panel._dogtagSlotView = null;
             }
         }
-        catch (Exception ex) { NoteError("detach-reset-" + reason, ex); }
+        catch (Exception ex) { LogError("detach-reset-" + reason, ex); }
     }
 
     private static void TearDownCorpseUiForReset(string reason)
@@ -519,13 +680,13 @@ internal static class ContainersPoolRuntime
                 // ComplexStashPanel.Close: hides _complexPanel, EquipmentTab.Hide + DestroyImmediate of the
                 // clone (_equipmentPanel = null), ContainersPanel.Close, UI.Dispose, root SetActive(false).
                 DetachViewsToPoolClosed(p._containersPanel, "corpse-" + reason);
-                try { p.Close(); } catch (Exception ex) { NoteError("reset-corpse-close-" + reason, ex); }
+                try { p.Close(); } catch (Exception ex) { LogError("reset-corpse-close-" + reason, ex); }
                 // If Close threw before destroying the clone, destroy it explicitly; then make sure no clone
                 // reference makes the orphan sweep below skip a leftover under _lootPanel.
                 DestroyTrackedCorpseTab(curTab, p, "cur-" + reason);
                 DestroyTrackedCorpseTab(trackedTab, p, reason);
                 try { p._equipmentPanel = null!; } catch { }
-                try { p.UnConfigure(); } catch (Exception ex) { NoteError("reset-corpse-unconfig-" + reason, ex); }
+                try { p.UnConfigure(); } catch (Exception ex) { LogError("reset-corpse-unconfig-" + reason, ex); }
                 DestroyStaleCorpseTabs(p, null, reason);
                 try { if (p.gameObject != null && p.gameObject.activeSelf) p.gameObject.SetActive(false); } catch { }
                 LogNote("corpse", $"corpse UI reset for world change ({reason}): vanilla close + clone teardown (held={wasHeld}, prewarmed={wasPrewarmed})");
@@ -563,7 +724,7 @@ internal static class ContainersPoolRuntime
             try { if (t.gameObject != null && t.gameObject.activeSelf) t.Hide(); } catch { }
             try { UnityEngine.Object.DestroyImmediate(t.gameObject); } catch { }
         }
-        catch (Exception ex) { NoteError("destroy-corpse-tab-" + reason, ex); }
+        catch (Exception ex) { LogError("destroy-corpse-tab-" + reason, ex); }
     }
 
     /// <summary>
@@ -608,7 +769,7 @@ internal static class ContainersPoolRuntime
                 LogOnce("stale-corpse-tab", $"corpse: stale EquipmentTab clone(s) found and destroyed ({reason})");
             }
         }
-        catch (Exception ex) { NoteError("stale-corpse-tabs", ex); }
+        catch (Exception ex) { LogError("stale-corpse-tabs", ex); }
     }
 
     private static void StopScreenCoroutines(InventoryScreen? screen)
@@ -623,7 +784,7 @@ internal static class ContainersPoolRuntime
             var hc = screen._hideCoroutine;
             if (hc != null) { sm.StopCoroutine(hc); screen._hideCoroutine = null; }
         }
-        catch (Exception ex) { NoteError("stop-screen-coroutines", ex); }
+        catch (Exception ex) { LogError("stop-screen-coroutines", ex); }
     }
 
     private static void ClearScreenDataFields(InventoryScreen? screen)
@@ -641,7 +802,7 @@ internal static class ContainersPoolRuntime
             screen._prestigeController = null;
             screen._lootItem = null;
         }
-        catch (Exception ex) { NoteError("clear-screen-fields", ex); }
+        catch (Exception ex) { LogError("clear-screen-fields", ex); }
     }
 
     private static void ClosePlayerUiForReset(string reason)
@@ -681,7 +842,7 @@ internal static class ContainersPoolRuntime
         // Deploy-prebuild quest warning: close it before its shown state could persist into the next raid.
         if (warning != null && IsAliveComp(warning) && _prebuildWarningState == 1 && _prebuiltQuestWarningKey != IntPtr.Zero && warning.Pointer == _prebuiltQuestWarningKey)
         {
-            try { warning.Close(); } catch (Exception ex) { NoteError("reset-warning-close-" + reason, ex); }
+            try { warning.Close(); } catch (Exception ex) { LogError("reset-warning-close-" + reason, ex); }
             try { if (warning.gameObject != null && warning.gameObject.activeSelf) warning.gameObject.SetActive(false); } catch { }
         }
 
@@ -693,8 +854,8 @@ internal static class ContainersPoolRuntime
 
         if (ipTracked)
         {
-            try { ip!.Close(); } catch (Exception ex) { NoteError("reset-items-close-" + reason, ex); }
-            try { if (IsPanelAlive(ip) && ip!.gameObject.activeSelf) ip.gameObject.SetActive(false); } catch (Exception ex) { NoteError("reset-items-off-" + reason, ex); }
+            try { ip!.Close(); } catch (Exception ex) { LogError("reset-items-close-" + reason, ex); }
+            try { if (IsPanelAlive(ip) && ip!.gameObject.activeSelf) ip.gameObject.SetActive(false); } catch (Exception ex) { LogError("reset-items-off-" + reason, ex); }
         }
 
         // Defensive: if the registered disposables were already consumed by a fake close (or a Show was
@@ -709,35 +870,35 @@ internal static class ContainersPoolRuntime
         if (IsAliveTab(tabToClose))
         {
             var t = tabToClose!;
-            try { if (IsOpenEquipmentTab(t) || t.gameObject.activeSelf) t.Hide(); } catch (Exception ex) { NoteError("reset-tab-hide-" + reason, ex); }
-            try { t.Close(); } catch (Exception ex) { NoteError("reset-tab-close-" + reason, ex); }
+            try { if (IsOpenEquipmentTab(t) || t.gameObject.activeSelf) t.Hide(); } catch (Exception ex) { LogError("reset-tab-hide-" + reason, ex); }
+            try { t.Close(); } catch (Exception ex) { LogError("reset-tab-close-" + reason, ex); }
             try { if (t.gameObject != null && t.gameObject.activeSelf) t.gameObject.SetActive(false); } catch { }
         }
         if (IsAliveComp(playerContainers) && playerContainers!.gameObject.activeSelf)
         {
-            try { playerContainers.Close(); } catch (Exception ex) { NoteError("reset-containers-close-" + reason, ex); }
+            try { playerContainers.Close(); } catch (Exception ex) { LogError("reset-containers-close-" + reason, ex); }
             try { if (playerContainers.gameObject.activeSelf) playerContainers.gameObject.SetActive(false); } catch { }
         }
         if (healthParams != null && IsAliveComp(healthParams) && (_healthParamsKey != IntPtr.Zero || healthParams.gameObject.activeSelf))
         {
-            try { healthParams.Close(); } catch (Exception ex) { NoteError("reset-healthparams-close-" + reason, ex); }
+            try { healthParams.Close(); } catch (Exception ex) { LogError("reset-healthparams-close-" + reason, ex); }
         }
         if (healthPanel != null && IsAliveComp(healthPanel) && (_healthPanelKey != IntPtr.Zero || healthPanel.gameObject.activeSelf))
         {
-            try { healthPanel.Close(); } catch (Exception ex) { NoteError("reset-healthpanel-close-" + reason, ex); }
+            try { healthPanel.Close(); } catch (Exception ex) { LogError("reset-healthpanel-close-" + reason, ex); }
         }
         if (quick != null && IsAliveComp(quick) && quick.gameObject.activeSelf)
         {
-            try { quick.Hide(); } catch (Exception ex) { NoteError("reset-quick-hide-" + reason, ex); }
+            try { quick.Hide(); } catch (Exception ex) { LogError("reset-quick-hide-" + reason, ex); }
             try { if (quick.gameObject != null && quick.gameObject.activeSelf) quick.gameObject.SetActive(false); } catch { }
         }
         if (simple != null && IsAliveComp(simple) && (simple.gameObject.activeSelf || _simpleLootShown || (_simpleLootPanelKey != IntPtr.Zero && simple.Pointer == _simpleLootPanelKey)))
         {
-            try { simple.Close(); } catch (Exception ex) { NoteError("reset-simple-close-" + reason, ex); }
+            try { simple.Close(); } catch (Exception ex) { LogError("reset-simple-close-" + reason, ex); }
         }
         if (complex != null && IsAliveComp(complex) && complex.gameObject.activeSelf)
         {
-            try { complex.Close(); } catch (Exception ex) { NoteError("reset-complex-close-" + reason, ex); }
+            try { complex.Close(); } catch (Exception ex) { LogError("reset-complex-close-" + reason, ex); }
             try { complex.UnConfigure(); } catch { }
             try { DestroyStaleCorpseTabs(complex, null, reason); } catch { }
         }
@@ -753,9 +914,9 @@ internal static class ContainersPoolRuntime
             try { wasActive = trackedScreen.gameObject.activeSelf; } catch { }
             if (wasKept || wasMoved || wasActive)
             {
-                try { trackedScreen.UI?.Dispose(); } catch (Exception ex) { NoteError("reset-screen-ui-" + reason, ex); }
+                try { trackedScreen.UI?.Dispose(); } catch (Exception ex) { LogError("reset-screen-ui-" + reason, ex); }
                 ClearScreenDataFields(trackedScreen);
-                try { if (trackedScreen.gameObject.activeSelf) trackedScreen.gameObject.SetActive(false); } catch (Exception ex) { NoteError("reset-screen-off-" + reason, ex); }
+                try { if (trackedScreen.gameObject.activeSelf) trackedScreen.gameObject.SetActive(false); } catch (Exception ex) { LogError("reset-screen-off-" + reason, ex); }
                 LogNote("world", $"raid InventoryScreen reset ({reason}, kept={wasKept}, moved={wasMoved}, active={wasActive})");
             }
             _screenKept = false;
@@ -788,7 +949,7 @@ internal static class ContainersPoolRuntime
                 for (int i = 0; i < dead.Count; i++) Pool.Remove(dead[i]);
             }
         }
-        catch (Exception ex) { NoteError("pool-reset-close", ex); }
+        catch (Exception ex) { LogError("pool-reset-close", ex); }
     }
 
     /// <summary>Clears all raid-scoped tracking fields, queues and pools. Does not touch _worldEnding.</summary>
@@ -936,7 +1097,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("note-items-panel", ex);
+            LogError("note-items-panel", ex);
         }
     }
 
@@ -955,19 +1116,29 @@ internal static class ContainersPoolRuntime
 
     internal static void OnWorldStarted(GameWorld? world)
     {
+        try { OnWorldStartedInternal(world); }
+        catch (Exception ex) { LogError("world-start", ex); }
+    }
+
+    private static void OnWorldStartedInternal(GameWorld? world)
+    {
         // Fallback + cleanup if a previous world's Dispose cleanup did not run: bring any TSB-kept UI from
         // the previous world back to the vanilla closed state before tracking the new world.
+        ResetErrorGuards();
         ResetPlayerStateInternal("world-start");
         _worldEnding = false;
         _worldRef = world;
-        LogNote("world", $"world start (enabled={_enabled}, prewarm={_prewarmEnabled}, ptr=0x{(world != null ? world.Pointer.ToInt64() : 0):X})");
+        LogNote("world", $"world start (enabled={_enabled}, prewarm={_prewarmEnabled}, keepHooksOk={_keepHooksOk}, ptr=0x{(world != null ? world.Pointer.ToInt64() : 0):X})");
         if (_enabled)
         {
             DynamicMapsCompat.EnsureApplied();
             HealthyInventoryCompat.EnsureApplied();
             LiveGearPreviewCompat.EnsureApplied();
+#if TSB_PROFILING || TSB_DIAG
+            LogForeignHarmonyOwners();
+#endif
         }
-        if (!_enabled || !_prewarmEnabled) return;
+        if (!KeepReady || !_prewarmEnabled) return;
         _prewarmScheduled = true;
         _prewarmDelay = PrewarmDelayFrames;
         _prewarmCursor = 0;
@@ -1016,6 +1187,18 @@ internal static class ContainersPoolRuntime
         // Between raid-world teardown cleanup and the next world start (menus, hideout): no tracking, no
         // deferred work, no prewarms. State is re-armed by OnWorldStarted.
         if (_worldEnding) return;
+        // Circuit breaker: once a feature trips (or too many failures pile up), run a full raid-scope
+        // reset on the next frame so every off-canvas root / kept panel returns to the vanilla state.
+        if (_suspendResetPending)
+        {
+            LogNote("world", "circuit breaker tripped -> full raid-scope reset (keep-alive falls back to vanilla)");
+            ResetPlayerStateInternal("circuit-breaker");
+        }
+        // State-integrity sweep: drop keep/move flags whose tracked component is already dead.
+        if (_screenKept || _screenMoved || _itemsPanelMoved || _equipTabMoved || _healthParamsMoved
+            || _healthPanelMoved || _complexPanelMoved || _corpseHeld || _complexPanelKey != IntPtr.Zero
+            || _screenWarmMoved || _playerEquipmentTabAlive)
+            SweepDeadTrackedObjects();
         // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.
         if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
             _fakeInactiveItemsPanel = IntPtr.Zero;
@@ -1078,7 +1261,7 @@ internal static class ContainersPoolRuntime
         var tab = _corpseTab;
         if (!IsAliveTab(tab)) return;
         try { tab!.Hide(); }
-        catch (Exception ex) { NoteError("corpse-tabhide-" + reason, ex); }
+        catch (Exception ex) { LogError("corpse-tabhide-" + reason, ex); }
     }
 
     private static void TickPendingClose()
@@ -1091,7 +1274,7 @@ internal static class ContainersPoolRuntime
             {
                 if (urgent || Time.unscaledDeltaTime * 1000.0 <= DeferredCloseQuietMs) FlushCorpseTabHide("deferred");
             }
-            catch (Exception ex) { NoteError("pending-tabhide", ex); }
+            catch (Exception ex) { LogError("pending-tabhide", ex); }
             return; // one unit of deferred work per frame
         }
         if (PendingClose.Count == 0)
@@ -1147,7 +1330,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("pending-close", ex);
+            LogError("pending-close", ex);
         }
     }
 
@@ -1194,7 +1377,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("drain-urgent", ex);
+            LogError("drain-urgent", ex);
         }
     }
 
@@ -1234,7 +1417,7 @@ internal static class ContainersPoolRuntime
                     if (iv != null && iv.Pointer != IntPtr.Zero && iv.m_CachedPtr != IntPtr.Zero)
                     {
                         try { iv.Kill(); }
-                        catch (Exception ex) { NoteError("stage-kill", ex); }
+                        catch (Exception ex) { LogError("stage-kill", ex); }
                     }
                     double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     if (elapsed >= budgetMs)
@@ -1254,7 +1437,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("stage-pending", ex);
+            LogError("stage-pending", ex);
             return false;
         }
     }
@@ -1382,7 +1565,7 @@ internal static class ContainersPoolRuntime
                         }
                     }
                 }
-                catch (Exception ex) { NoteError("grid-prewarm-slots", ex); }
+                catch (Exception ex) { LogError("grid-prewarm-slots", ex); }
                 try
                 {
                     var containers = compound.Containers;
@@ -1398,7 +1581,7 @@ internal static class ContainersPoolRuntime
                         }
                     }
                 }
-                catch (Exception ex) { NoteError("grid-prewarm-containers", ex); }
+                catch (Exception ex) { LogError("grid-prewarm-containers", ex); }
             }
         }
         _gridPrewarmItems = items;
@@ -1505,7 +1688,7 @@ internal static class ContainersPoolRuntime
 
     private static void TickScreenWarm()
     {
-        if (_screenWarmState == 2 || !_enabled || !_prewarmEnabled) return;
+        if (_screenWarmState == 2 || !KeepReady || !_prewarmEnabled) return;
         if (_worldEnding || _worldRef == null) return; // raid worlds only
         if (DynamicMapsCompat.NoRootKeepAlive) { _screenWarmState = 2; return; }
         if (_screenKey != IntPtr.Zero || _screenRef != null) { _screenWarmState = 2; return; }
@@ -1566,7 +1749,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("screen-warm", ex);
+            LogError("screen-warm", ex);
             _screenWarmState = 2;
         }
     }
@@ -1653,7 +1836,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("prebuild-warning", ex);
+            LogError("prebuild-warning", ex);
             _prebuildWarningState = 2;
         }
     }
@@ -1661,7 +1844,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipPrebuiltQuestWarningShow(MainQuestUnreadWarning? warning)
     {
         if (_worldEnding) return false;
-        if (!_enabled || _prebuildWarningState != 1 || warning == null || warning.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.PrebuildWarningSkip) || _prebuildWarningState != 1 || warning == null || warning.Pointer == IntPtr.Zero) return false;
         try
         {
             if (warning.Pointer != _prebuiltQuestWarningKey) return false;
@@ -1671,7 +1854,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("prebuild-warning-skip", ex);
+            NoteError(GuardFeature.PrebuildWarningSkip, ex);
             return false;
         }
     }
@@ -1679,7 +1862,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryKeepPrebuiltQuestWarningOnClose(MainQuestUnreadWarning? warning)
     {
         if (_worldEnding) return false;
-        if (!_enabled || _prebuildWarningState != 1 || warning == null || warning.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.PrebuildWarningClose) || _prebuildWarningState != 1 || warning == null || warning.Pointer == IntPtr.Zero) return false;
         try
         {
             if (warning.Pointer != _prebuiltQuestWarningKey) return false;
@@ -1689,7 +1872,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("prebuild-warning-close", ex);
+            NoteError(GuardFeature.PrebuildWarningClose, ex);
             return false;
         }
     }
@@ -1726,7 +1909,7 @@ internal static class ContainersPoolRuntime
                 skills = player.Skills;
                 itemUi = ItemUiContext.Instance;
             }
-            catch (Exception ex) { NoteError("prebuild-refs", ex); }
+            catch (Exception ex) { LogError("prebuild-refs", ex); }
             if (equipment == null || invCtrl == null || inv == null || health == null || profile == null || skills == null || itemUi == null)
             {
                 RetryPlayerPrebuildRefs();
@@ -1776,7 +1959,7 @@ internal static class ContainersPoolRuntime
 #endif
                 }
             }
-            catch (Exception ex) { NoteError("prebuild-activate", ex); }
+            catch (Exception ex) { LogError("prebuild-activate", ex); }
             // First-call warm-ups for the close path: CameraManager.Blur(false) (~1.8 ms cold) and
             // PlayerInventoryController.SetNextProcessLocked (~0.6 ms cold; setting false is a no-op).
             try
@@ -1790,7 +1973,7 @@ internal static class ContainersPoolRuntime
                 LogNote("timing", $"prewarm: CameraManager.Blur(false) in {wms:F1}ms");
 #endif
             }
-            catch (Exception ex) { NoteError("prebuild-blur-warm", ex); }
+            catch (Exception ex) { LogError("prebuild-blur-warm", ex); }
             try
             {
                 if (invCtrl is EFT.Player.PlayerInventoryController pic)
@@ -1805,7 +1988,7 @@ internal static class ContainersPoolRuntime
 #endif
                 }
             }
-            catch (Exception ex) { NoteError("prebuild-lock-warm", ex); }
+            catch (Exception ex) { LogError("prebuild-lock-warm", ex); }
 #if TSB_PROFILING
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             _playerPrebuildStartTicks = t0;
@@ -1818,7 +2001,7 @@ internal static class ContainersPoolRuntime
             }
             catch (Exception ex)
             {
-                NoteError("prebuild-start", ex);
+                LogError("prebuild-start", ex);
                 _prebuildActive = false;
                 _playerPrebuildState = 4;
                 _playerPrebuildPanelsReady = false;
@@ -1836,7 +2019,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("prebuild-tick", ex);
+            LogError("prebuild-tick", ex);
             _prebuildActive = false;
             _playerPrebuildState = 4;
         }
@@ -1959,7 +2142,7 @@ internal static class ContainersPoolRuntime
                 }
             }
         }
-        catch (Exception ex) { NoteError("corpse-prewarm-find", ex); }
+        catch (Exception ex) { LogError("corpse-prewarm-find", ex); }
         return null;
     }
 
@@ -2034,7 +2217,7 @@ internal static class ContainersPoolRuntime
                             if (owner != null) { var unused = owner.ContainerName; }
                         }
                     }
-                    catch (Exception ex) { NoteError("corpse-warm-owner", ex); }
+                    catch (Exception ex) { LogError("corpse-warm-owner", ex); }
                     break;
                 case 2:
                     try
@@ -2042,7 +2225,7 @@ internal static class ContainersPoolRuntime
                         var gridText = p._complexGridName;
                         if (gridText != null) gridText.text = LocalizationManager.Instance.LocalizedValue("LOOT");
                     }
-                    catch (Exception ex) { NoteError("corpse-warm-gridtext", ex); }
+                    catch (Exception ex) { LogError("corpse-warm-gridtext", ex); }
                     break;
                 case 3:
                     try
@@ -2055,11 +2238,11 @@ internal static class ContainersPoolRuntime
                             nameText.text = orig;
                         }
                     }
-                    catch (Exception ex) { NoteError("corpse-warm-nametext", ex); }
+                    catch (Exception ex) { LogError("corpse-warm-nametext", ex); }
                     break;
                 case 4:
                     try { p.UI?.AddDisposable(new Action(() => { })); }
-                    catch (Exception ex) { NoteError("corpse-warm-adddisp", ex); }
+                    catch (Exception ex) { LogError("corpse-warm-adddisp", ex); }
 #if TSB_PROFILING
                     LogNote("timing", $"prewarm: corpse step {step} in {(System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F1}ms");
 #endif
@@ -2081,14 +2264,34 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("corpse-prewarm", ex);
+            LogError("corpse-prewarm", ex);
             _corpsePrewarmPending = false;
         }
     }
 
+    internal static void NoteError(GuardFeature feature, Exception ex)
+    {
+        int idx = (int)feature;
+        int n = ++FeatureErrorCounts[idx];
+        if (n == ErrorTripThreshold)
+        {
+            FeatureTripped[idx] = true;
+            if (!_worldEnding) _suspendResetPending = true;
+        }
+        _errorTotalSinceReset++;
+        if (_errorTotalSinceReset >= KeepSuspendErrorThreshold)
+        {
+            _keepSuspended = true;
+            if (!_worldEnding) _suspendResetPending = true;
+        }
+#if TSB_PROFILING || TSB_DIAG
+        LogOnce("err-" + feature, $"{feature} failed: {ex.GetType().Name}: {ex.Message}");
+#endif
+    }
+
     [System.Diagnostics.Conditional("TSB_PROFILING")]
     [System.Diagnostics.Conditional("TSB_DIAG")]
-    internal static void NoteError(string context, Exception ex)
+    internal static void LogError(string context, Exception ex)
     {
 #if TSB_PROFILING || TSB_DIAG
         LogOnce("err-" + context, $"{context} failed: {ex.GetType().Name}: {ex.Message}");
@@ -2158,7 +2361,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("note-controller", ex);
+            LogError("note-controller", ex);
         }
     }
 
@@ -2221,7 +2424,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("note-screen", ex);
+            LogError("note-screen", ex);
         }
     }
 
@@ -2268,7 +2471,7 @@ internal static class ContainersPoolRuntime
     {
         _keepThisClose = false;
         if (_worldEnding) return;
-        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
+        if (!KeepReady || ErrorsTripped(GuardFeature.DecideKeep) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
         try
         {
             var screen = controller.Screen;
@@ -2285,7 +2488,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("decide-keep", ex);
+            NoteError(GuardFeature.DecideKeep, ex);
         }
     }
 
@@ -2293,7 +2496,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipTrackedItemsPanelClose(UIElement? element)
     {
         if (_worldEnding) return false;
-        if (!_enabled || !_keepThisClose || element == null || element.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepScreenClose) || !_keepThisClose || element == null || element.Pointer == IntPtr.Zero) return false;
         if (_itemsPanelKey == IntPtr.Zero || element.Pointer != _itemsPanelKey) return false;
         LogOnce("keep-screen-items-close", "keep-alive: raid ItemsPanel.Close skipped (screen closing, kept alive)");
         return true;
@@ -2315,7 +2518,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryFakeCloseItemsPanel(UIElement? element)
     {
         if (_worldEnding) return false;
-        if (!_enabled || element == null || element.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.ItemsFakeClose) || element == null || element.Pointer == IntPtr.Zero) return false;
         try
         {
             if (!_fakeActiveSelfHookOk) return false;
@@ -2344,7 +2547,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("items-fake-close", ex);
+            NoteError(GuardFeature.ItemsFakeClose, ex);
             return false;
         }
     }
@@ -2361,7 +2564,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("items-offcanvas", ex);
+            LogError("items-offcanvas", ex);
         }
     }
 
@@ -2383,14 +2586,14 @@ internal static class ContainersPoolRuntime
     {
         try
         {
-            if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+            if (!KeepReady || panel == null || panel.Pointer == IntPtr.Zero) return;
             if (_itemsPanelKey == IntPtr.Zero || panel.Pointer != _itemsPanelKey) return;
             // Bring the kept-active ItemsPanel back on-canvas (it was moved off-canvas by TryFakeCloseItemsPanel
             // when another top-level tab took over). Works for both the fake-inactive path and vanilla Show.
             if (_itemsPanelMoved)
             {
                 try { panel.transform.localPosition = _itemsPanelHomeLocalPos; }
-                catch (Exception ex) { NoteError("items-show-restore", ex); }
+                catch (Exception ex) { LogError("items-show-restore", ex); }
                 _itemsPanelMoved = false;
             }
             if (!_fakeActiveSelfHookOk) return;
@@ -2403,7 +2606,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("items-show-begin", ex);
+            LogError("items-show-begin", ex);
         }
     }
 
@@ -2467,7 +2670,7 @@ internal static class ContainersPoolRuntime
     /// one is selected switches the same ItemsPanel between the Gear and Health views.</summary>
     internal static void OnTabGroupSelectionChanged(TabGroup? group, Tab? tab, bool isSelected)
     {
-        if (_worldEnding || !_enabled || !isSelected || group == null || tab == null || tab.Pointer == IntPtr.Zero) return;
+        if (_worldEnding || !KeepReady || ErrorsTripped(GuardFeature.TabSelection) || !isSelected || group == null || tab == null || tab.Pointer == IntPtr.Zero) return;
         try
         {
             if (!IsTrackedRaidScreenAlive()) return;
@@ -2484,14 +2687,14 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("tab-selection", ex);
+            NoteError(GuardFeature.TabSelection, ex);
         }
     }
 
     /// <summary>InventoryScreen.TrySwitchTab prefix: programmatic Gear <-> Health switch (e.g. ShowTab).</summary>
     internal static void OnTrySwitchTab(InventoryScreen? screen, EInventoryTab tab)
     {
-        if (_worldEnding || !_enabled || screen == null || screen.Pointer == IntPtr.Zero) return;
+        if (_worldEnding || !KeepReady || ErrorsTripped(GuardFeature.TrySwitchTab) || screen == null || screen.Pointer == IntPtr.Zero) return;
         try
         {
             if (!IsTrackedRaidScreenAlive() || screen.Pointer != _screenKey) return;
@@ -2502,7 +2705,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("try-switch-tab", ex);
+            NoteError(GuardFeature.TrySwitchTab, ex);
         }
     }
 
@@ -2531,7 +2734,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipQuickAccessInputClose(UIInputNode? node)
     {
         if (_worldEnding) return false;
-        if (!_enabled || node is not InventoryScreenQuickAccessPanel qp) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.QuickInputClose) || node is not InventoryScreenQuickAccessPanel qp) return false;
         try
         {
             if (!_quickKept || !_quickShown) return false;
@@ -2541,7 +2744,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("quick-inputclose", ex);
+            NoteError(GuardFeature.QuickInputClose, ex);
             return false;
         }
     }
@@ -2552,7 +2755,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipQuickAccessShow(InventoryScreenQuickAccessPanel? qp)
     {
         if (_worldEnding) return false;
-        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.QuickShowSkip) || qp == null || qp.Pointer == IntPtr.Zero) return false;
         try
         {
             if (IsTrackedQuickPanel(qp))
@@ -2567,7 +2770,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("quick-show-skip", ex);
+            NoteError(GuardFeature.QuickShowSkip, ex);
             return false;
         }
     }
@@ -2575,7 +2778,7 @@ internal static class ContainersPoolRuntime
     internal static void OnQuickAccessShowFinished(InventoryScreenQuickAccessPanel? qp)
     {
         if (_worldEnding) return;
-        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return;
+        if (!KeepReady || ErrorsTripped(GuardFeature.QuickShowPost) || qp == null || qp.Pointer == IntPtr.Zero) return;
         try
         {
             if (IsTrackedQuickPanel(qp))
@@ -2586,7 +2789,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("quick-show-post", ex);
+            NoteError(GuardFeature.QuickShowPost, ex);
         }
     }
 
@@ -2597,7 +2800,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipQuickAccessHide(InventoryScreenQuickAccessPanel? qp)
     {
         if (_worldEnding) return false;
-        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.QuickHideKeep) || qp == null || qp.Pointer == IntPtr.Zero) return false;
         try
         {
             if (IsTrackedQuickPanel(qp))
@@ -2617,7 +2820,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("quick-hide-keep", ex);
+            NoteError(GuardFeature.QuickHideKeep, ex);
             return false;
         }
     }
@@ -2625,7 +2828,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipQuickAccessAnimatedHide(InventoryScreenQuickAccessPanel? qp)
     {
         if (_worldEnding) return false;
-        if (!_enabled || qp == null || qp.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.QuickAnimHide) || qp == null || qp.Pointer == IntPtr.Zero) return false;
         try
         {
             if (IsTrackedQuickPanel(qp))
@@ -2637,7 +2840,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("quick-anim-hide", ex);
+            NoteError(GuardFeature.QuickAnimHide, ex);
             return false;
         }
     }
@@ -2666,7 +2869,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipPlayerHealthParamsClose(UIElement? element)
     {
         if (_worldEnding) return false;
-        if (!_enabled || element is not HealthParametersPanel hp) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepHealthParamsClose) || element is not HealthParametersPanel hp) return false;
         try
         {
             if (!IsTrackedRaidScreenAlive()) return false;
@@ -2690,7 +2893,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-healthparams-close", ex);
+            NoteError(GuardFeature.KeepHealthParamsClose, ex);
             return false;
         }
     }
@@ -2698,12 +2901,12 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipPlayerHealthParamsShow(HealthParametersPanel? hp)
     {
         if (_worldEnding) return false;
-        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepHealthParamsShow) || hp == null || hp.Pointer == IntPtr.Zero) return false;
         try
         {
             if (hp.Pointer != _healthParamsKey || !_healthParamsAlive || !_healthParamsMoved) return false;
             if (!IsTrackedRaidScreenAlive() || !IsAliveComp(hp)) return false;
-            try { hp.transform.localPosition = _healthParamsHome; } catch (Exception ex) { NoteError("keep-healthparams-show-move", ex); }
+            try { hp.transform.localPosition = _healthParamsHome; } catch (Exception ex) { LogError("keep-healthparams-show-move", ex); }
             try { if (!hp.gameObject.activeSelf) hp.gameObject.SetActive(true); } catch { }
             _healthParamsMoved = false;
             LogOnce("keep-healthparams-show", "keep-alive: player HealthParametersPanel.Show skipped (restored on-canvas)");
@@ -2711,7 +2914,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-healthparams-show", ex);
+            NoteError(GuardFeature.KeepHealthParamsShow, ex);
             return false;
         }
     }
@@ -2719,7 +2922,7 @@ internal static class ContainersPoolRuntime
     internal static void OnHealthParamsShowFinished(HealthParametersPanel? hp)
     {
         if (_worldEnding) return;
-        if (!_enabled || hp == null || hp.Pointer == IntPtr.Zero) return;
+        if (!KeepReady || ErrorsTripped(GuardFeature.HealthParamsShowPost) || hp == null || hp.Pointer == IntPtr.Zero) return;
         try
         {
             var ip = _itemsPanelRef;
@@ -2731,14 +2934,14 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("healthparams-show-post", ex);
+            NoteError(GuardFeature.HealthParamsShowPost, ex);
         }
     }
 
     internal static bool TrySkipPlayerHealthPanelClose(UIElement? element)
     {
         if (_worldEnding) return false;
-        if (!_enabled || HealthyInventoryCompat.Detected || element is not InventoryScreenHealthPanel hp) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepHealthPanelClose) || HealthyInventoryCompat.Detected || element is not InventoryScreenHealthPanel hp) return false;
         try
         {
             if (!IsTrackedRaidScreenAlive()) return false;
@@ -2762,7 +2965,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-healthpanel-close", ex);
+            NoteError(GuardFeature.KeepHealthPanelClose, ex);
             return false;
         }
     }
@@ -2770,12 +2973,12 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipPlayerHealthPanelShow(InventoryScreenHealthPanel? hp)
     {
         if (_worldEnding) return false;
-        if (!_enabled || HealthyInventoryCompat.Detected || hp == null || hp.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepHealthPanelShow) || HealthyInventoryCompat.Detected || hp == null || hp.Pointer == IntPtr.Zero) return false;
         try
         {
             if (hp.Pointer != _healthPanelKey || !_healthPanelAlive || !_healthPanelMoved) return false;
             if (!IsTrackedRaidScreenAlive() || !IsAliveComp(hp)) return false;
-            try { hp.transform.localPosition = _healthPanelHome; } catch (Exception ex) { NoteError("keep-healthpanel-show-move", ex); }
+            try { hp.transform.localPosition = _healthPanelHome; } catch (Exception ex) { LogError("keep-healthpanel-show-move", ex); }
             try { if (!hp.gameObject.activeSelf) hp.gameObject.SetActive(true); } catch { }
             _healthPanelMoved = false;
             LogOnce("keep-healthpanel-show", "keep-alive: player InventoryScreenHealthPanel.Show skipped (restored on-canvas)");
@@ -2783,7 +2986,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-healthpanel-show", ex);
+            NoteError(GuardFeature.KeepHealthPanelShow, ex);
             return false;
         }
     }
@@ -2791,7 +2994,7 @@ internal static class ContainersPoolRuntime
     internal static void OnHealthPanelShowFinished(InventoryScreenHealthPanel? hp)
     {
         if (_worldEnding) return;
-        if (!_enabled || HealthyInventoryCompat.Detected || hp == null || hp.Pointer == IntPtr.Zero) return;
+        if (!KeepReady || ErrorsTripped(GuardFeature.HealthPanelShowPost) || HealthyInventoryCompat.Detected || hp == null || hp.Pointer == IntPtr.Zero) return;
         try
         {
             var ip = _itemsPanelRef;
@@ -2803,7 +3006,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("healthpanel-show-post", ex);
+            NoteError(GuardFeature.HealthPanelShowPost, ex);
         }
     }
 
@@ -2815,7 +3018,7 @@ internal static class ContainersPoolRuntime
     {
         bool keep = _keepThisClose;
         _keepThisClose = false;
-        if (_worldEnding || !_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
+        if (_worldEnding || !KeepReady || ErrorsTripped(GuardFeature.KeepScreenClose) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
@@ -2823,11 +3026,11 @@ internal static class ContainersPoolRuntime
             KcBegin();
 #endif
             // Side effects normally performed by InventoryScreen.Close.
-            try { CameraManager.Instance?.Blur(false, 0.5f); } catch (Exception ex) { NoteError("keep-close-blur", ex); }
+            try { CameraManager.Instance?.Blur(false, 0.5f); } catch (Exception ex) { LogError("keep-close-blur", ex); }
 #if TSB_PROFILING
             KcMark("Blur");
 #endif
-            try { screen._inventoryController?.StopProcesses(); } catch (Exception ex) { NoteError("keep-close-stop", ex); }
+            try { screen._inventoryController?.StopProcesses(); } catch (Exception ex) { LogError("keep-close-stop", ex); }
 #if TSB_PROFILING
             KcMark("StopProcesses");
 #endif
@@ -2835,7 +3038,7 @@ internal static class ContainersPoolRuntime
             {
                 if (screen._inventoryController is EFT.Player.PlayerInventoryController pic) pic.SetNextProcessLocked(true);
             }
-            catch (Exception ex) { NoteError("keep-close-lock", ex); }
+            catch (Exception ex) { LogError("keep-close-lock", ex); }
 #if TSB_PROFILING
             KcMark("SetNextProcessLocked");
 #endif
@@ -2862,7 +3065,7 @@ internal static class ContainersPoolRuntime
                     if (hc != null) { sm.StopCoroutine(hc); screen._hideCoroutine = null; }
                 }
             }
-            catch (Exception ex) { NoteError("keep-close-coroutine", ex); }
+            catch (Exception ex) { LogError("keep-close-coroutine", ex); }
 #if TSB_PROFILING
             KcMark("Coroutines");
 #endif
@@ -2876,7 +3079,7 @@ internal static class ContainersPoolRuntime
                 tr.localPosition = _screenHomeLocalPos + new Vector3(100000f, 0f, 0f);
                 _screenMoved = true;
             }
-            catch (Exception ex) { NoteError("keep-close-move", ex); }
+            catch (Exception ex) { LogError("keep-close-move", ex); }
 #if TSB_PROFILING
             KcMark("Move");
             KcEnd();
@@ -2889,7 +3092,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-screen-close", ex);
+            NoteError(GuardFeature.KeepScreenClose, ex);
             return false;
         }
     }
@@ -2905,7 +3108,7 @@ internal static class ContainersPoolRuntime
         CompoundItem? lootItem, EInventoryTab tab, IEftSession? session, ItemContext? itemContext, bool showAsGridContent)
     {
         if (_worldEnding) return false;
-            if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
+            if (!KeepReady || ErrorsTripped(GuardFeature.FastShow) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || screen == null || screen.Pointer == IntPtr.Zero) return false;
         try
         {
             CancelScreenWarmForOpen(screen);
@@ -2953,7 +3156,7 @@ internal static class ContainersPoolRuntime
                         LogOnce("fast-show-unlock", "keep-alive: PlayerInventoryController.SetNextProcessLocked(false) mirrored on fast-show");
                     }
                 }
-                catch (Exception ex) { NoteError("fast-show-unlock", ex); }
+                catch (Exception ex) { LogError("fast-show-unlock", ex); }
 
                 _screenKept = false;
                 _keepThisClose = false;
@@ -2967,7 +3170,7 @@ internal static class ContainersPoolRuntime
                         _screenMoved = false;
                     }
                 }
-                catch (Exception ex) { NoteError("fast-show-move", ex); }
+                catch (Exception ex) { LogError("fast-show-move", ex); }
 
                 try
                 {
@@ -2976,17 +3179,17 @@ internal static class ContainersPoolRuntime
                 }
                 catch { }
 
-                try { CameraManager.Instance?.Blur(true, 0.5f); } catch (Exception ex) { NoteError("fast-show-blur", ex); }
+                try { CameraManager.Instance?.Blur(true, 0.5f); } catch (Exception ex) { LogError("fast-show-blur", ex); }
                 try
                 {
                     if (screen._playBackpackSounds) Comfort.Common.Singleton<GUISounds>.Instance?.PlayUISound(EUISoundType.BackpackOpen);
                 }
-                catch (Exception ex) { NoteError("fast-show-sound", ex); }
+                catch (Exception ex) { LogError("fast-show-sound", ex); }
                 // TSB skipped Show(full)/EquipmentTab.Show, so LiveGearPreview's own postfix did not run;
                 // ask it to re-show the preview it suspended on the kept close. Runs its normal checks
                 // (enabled / show-in-raid / profile / cached model or rebuild).
                 try { LiveGearPreviewCompat.OnFastShow(_itemsPanelRef, _playerEquipmentTabRef); }
-                catch (Exception ex) { NoteError("fast-show-lgp", ex); }
+                catch (Exception ex) { LogError("fast-show-lgp", ex); }
                 LogOnce("keep-screen-show", "keep-alive: raid InventoryScreen.Show(full) skipped (screen re-activated)");
                 return true;
             }
@@ -2996,7 +3199,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("fast-show", ex);
+            NoteError(GuardFeature.FastShow, ex);
             return false;
         }
     }
@@ -3026,13 +3229,13 @@ internal static class ContainersPoolRuntime
                     if (hc != null) { sm.StopCoroutine(hc); screen._hideCoroutine = null; }
                 }
             }
-            catch (Exception ex) { NoteError("flush-coroutine", ex); }
+            catch (Exception ex) { LogError("flush-coroutine", ex); }
 
             // Close the item panel for real (disposes its subscriptions, deactivates it).
             var ip = _itemsPanelRef;
             if (IsPanelAlive(ip))
             {
-                try { ip!.Close(); } catch (Exception ex) { NoteError("flush-items-close", ex); }
+                try { ip!.Close(); } catch (Exception ex) { LogError("flush-items-close", ex); }
             }
 
             if (screen != null && IsScreenAlive(screen))
@@ -3056,10 +3259,10 @@ internal static class ContainersPoolRuntime
                 // Equivalent of UIScreen.Close minus InventoryScreen.Close's field resets: dispose the
                 // screen subscriptions and clear the data fields. ScreenController is intentionally NOT
                 // nulled because Show(full) is about to run for the in-flight open and reads it.
-                try { screen.UI.Dispose(); } catch (Exception ex) { NoteError("flush-screen-ui", ex); }
+                try { screen.UI.Dispose(); } catch (Exception ex) { LogError("flush-screen-ui", ex); }
                 if (restoreAndDeactivate)
                 {
-                    try { screen.gameObject.SetActive(false); } catch (Exception ex) { NoteError("flush-hide", ex); }
+                    try { screen.gameObject.SetActive(false); } catch (Exception ex) { LogError("flush-hide", ex); }
                 }
                 try
                 {
@@ -3073,12 +3276,12 @@ internal static class ContainersPoolRuntime
                     screen._prestigeController = null;
                     screen._lootItem = null;
                 }
-                catch (Exception ex) { NoteError("flush-fields", ex); }
+                catch (Exception ex) { LogError("flush-fields", ex); }
             }
         }
         catch (Exception ex)
         {
-            NoteError("flush", ex);
+            LogError("flush", ex);
         }
         finally
         {
@@ -3089,7 +3292,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySuppressTrackedScreenHide(IntPtr pointer)
     {
         if (_worldEnding) return false;
-        if (!_enabled || !_screenKept || pointer == IntPtr.Zero || pointer != _screenKey) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepScreenClose) || !_screenKept || pointer == IntPtr.Zero || pointer != _screenKey) return false;
         LogOnce("keep-screen-hide-suppressed", "keep-alive: raid screen HideGameObject suppressed (kept active-hidden)");
         return true;
     }
@@ -3114,7 +3317,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryKeepInventoryScreenOnHide(UIScreen? uiScreen)
     {
         if (_worldEnding) return false;
-        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || uiScreen is not InventoryScreen screen) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepScreenHide) || DynamicMapsCompat.NoRootKeepAlive || uiScreen is not InventoryScreen screen) return false;
         try
         {
             if (_screenKey == IntPtr.Zero || screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
@@ -3129,7 +3332,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-screen-hide", ex);
+            NoteError(GuardFeature.KeepScreenHide, ex);
             return false;
         }
     }
@@ -3142,7 +3345,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryKeepInventoryScreenOnShow(UIScreen? uiScreen)
     {
         if (_worldEnding) return false;
-        if (!_enabled || DynamicMapsCompat.NoRootKeepAlive || uiScreen is not InventoryScreen screen) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepScreenShow) || DynamicMapsCompat.NoRootKeepAlive || uiScreen is not InventoryScreen screen) return false;
         try
         {
             if (_screenKey == IntPtr.Zero || screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
@@ -3172,7 +3375,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-screen-show", ex);
+            NoteError(GuardFeature.KeepScreenShow, ex);
             return false;
         }
     }
@@ -3282,7 +3485,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception e)
         {
-            NoteError("prepare-repair", e);
+            LogError("prepare-repair", e);
             return false;
         }
     }
@@ -3329,7 +3532,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("prepare-repair-queue", ex);
+            LogError("prepare-repair-queue", ex);
         }
         return queued;
     }
@@ -3369,7 +3572,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("note-items-show", ex);
+            LogError("note-items-show", ex);
         }
     }
 
@@ -3382,7 +3585,7 @@ internal static class ContainersPoolRuntime
     /// </summary>
     internal static void OnItemsPanelOpenRequest(CompoundItem? lootItem, bool inRaid)
     {
-        if (_worldEnding || !_enabled || !inRaid || !_corpseHeld) return;
+        if (_worldEnding || !KeepReady || ErrorsTripped(GuardFeature.ItemsOpenRequest) || !inRaid || !_corpseHeld) return;
         try
         {
             if (!IsTrackedRaidScreenAlive())
@@ -3402,7 +3605,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("items-open-request", ex);
+            NoteError(GuardFeature.ItemsOpenRequest, ex);
         }
     }
 
@@ -3413,7 +3616,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipPlayerContainersShow(ContainersPanel? panel, ItemContext? parentContext, InventoryEquipment? equipment, InventoryController? inventoryController, SkillManager? skills, InsuranceCompany? insurance)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepContainersShow) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             IntPtr panelKey = panel.Pointer;
@@ -3447,7 +3650,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-containers-show", ex);
+            NoteError(GuardFeature.KeepContainersShow, ex);
             return false;
         }
     }
@@ -3456,7 +3659,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryKeepPlayerContainersOnClose(ContainersPanel? panel)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepContainersClose) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (panel.Pointer != _playerPanelKey) return false;
@@ -3469,7 +3672,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-containers-close", ex);
+            NoteError(GuardFeature.KeepContainersClose, ex);
             return false;
         }
     }
@@ -3488,7 +3691,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("reclaim-" + reason, ex);
+            LogError("reclaim-" + reason, ex);
         }
     }
 
@@ -3500,7 +3703,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryKeepCorpseContainersActive(ContainersPanel? panel)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.CorpseContainersKeep) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             var cp = _complexPanelRef;
@@ -3513,7 +3716,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("corpse-containers-keep", ex);
+            NoteError(GuardFeature.CorpseContainersKeep, ex);
             return false;
         }
     }
@@ -3525,7 +3728,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipSimpleStashShow(SimpleStashPanel? panel, CompoundItem? item)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.SimpleShowSkip) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (!_simpleKeptForTabSwitch || !_simpleLootShown || !IsTrackedRaidScreenAlive()) return false;
@@ -3541,7 +3744,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("simple-show-skip", ex);
+            NoteError(GuardFeature.SimpleShowSkip, ex);
             return false;
         }
     }
@@ -3551,7 +3754,7 @@ internal static class ContainersPoolRuntime
         if (_worldEnding) return;
         try
         {
-            if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+            if (!KeepReady || ErrorsTripped(GuardFeature.SimpleShowPost) || panel == null || panel.Pointer == IntPtr.Zero) return;
             if (!IsTrackedRaidScreenAlive()) return;
             var ip = _itemsPanelRef;
             if (ip == null || ip._simpleStashPanel == null || ip._simpleStashPanel.Pointer != panel.Pointer) return;
@@ -3563,7 +3766,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("simple-show-post", ex);
+            NoteError(GuardFeature.SimpleShowPost, ex);
         }
     }
 
@@ -3572,7 +3775,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryKeepSimpleStashOnClose(SimpleStashPanel? panel)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.SimpleCloseKeep) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (_simpleLootPanelKey != IntPtr.Zero && panel.Pointer == _simpleLootPanelKey)
@@ -3593,7 +3796,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("simple-close-keep", ex);
+            NoteError(GuardFeature.SimpleCloseKeep, ex);
             return false;
         }
     }
@@ -3659,7 +3862,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("search-active", ex);
+            LogError("search-active", ex);
         }
         return false;
     }
@@ -3697,7 +3900,7 @@ internal static class ContainersPoolRuntime
                             }
                         }
                     }
-                    catch (Exception ex) { NoteError("corpse-snapshot-slots", ex); }
+                    catch (Exception ex) { LogError("corpse-snapshot-slots", ex); }
                     try
                     {
                         var containers = compound.Containers;
@@ -3713,7 +3916,7 @@ internal static class ContainersPoolRuntime
                             }
                         }
                     }
-                    catch (Exception ex) { NoteError("corpse-snapshot-containers", ex); }
+                    catch (Exception ex) { LogError("corpse-snapshot-containers", ex); }
                 }
             }
             ids.Sort(StringComparer.Ordinal);
@@ -3721,7 +3924,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("corpse-snapshot", ex);
+            LogError("corpse-snapshot", ex);
             return null;
         }
     }
@@ -3748,7 +3951,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("held-reuse-check", ex);
+            LogError("held-reuse-check", ex);
             return false;
         }
     }
@@ -3765,7 +3968,7 @@ internal static class ContainersPoolRuntime
                     _complexPanelMoved = false;
                 }
             }
-            catch (Exception ex) { NoteError("held-reuse-move", ex); }
+            catch (Exception ex) { LogError("held-reuse-move", ex); }
             if (inventoryController != null) panel._inventoryController = inventoryController;
             if (skills != null) panel._skills = skills;
             if (insurance != null) panel._insurance = insurance;
@@ -3774,7 +3977,7 @@ internal static class ContainersPoolRuntime
                 if (!panel.gameObject.activeSelf) panel.gameObject.SetActive(true);
                 if (panel._complexPanel != null && !panel._complexPanel.activeSelf) panel._complexPanel.SetActive(true);
             }
-            catch (Exception ex) { NoteError("held-reuse-active", ex); }
+            catch (Exception ex) { LogError("held-reuse-active", ex); }
             // panel.UI was disposed at close (which unregistered the loot ItemContext); re-register the
             // original context the kept views are bound to (the new open's context is a fresh object).
             try
@@ -3786,7 +3989,7 @@ internal static class ContainersPoolRuntime
                     try { captured._itemUiContext?.UnregisterView(captured._equipmentContext); } catch { }
                 }));
             }
-            catch (Exception ex) { NoteError("held-reuse-register", ex); }
+            catch (Exception ex) { LogError("held-reuse-register", ex); }
             _corpseHeld = false;
             _corpseHeldItemIds = null;
             _complexPanelShown = true;
@@ -3796,7 +3999,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("held-reuse", ex);
+            LogError("held-reuse", ex);
         }
     }
 
@@ -3836,11 +4039,11 @@ internal static class ContainersPoolRuntime
                     _parkedOpenFrame = Time.frameCount + 2;
                 }
                 try { panel._containersPanel?.Close(); }
-                catch (Exception ex) { NoteError("held-close-containers-" + reason, ex); }
+                catch (Exception ex) { LogError("held-close-containers-" + reason, ex); }
                 try { panel.UI.Dispose(); }
-                catch (Exception ex) { NoteError("held-close-ui-" + reason, ex); }
+                catch (Exception ex) { LogError("held-close-ui-" + reason, ex); }
                 try { panel.UnConfigure(); }
-                catch (Exception ex) { NoteError("held-unconfigure-" + reason, ex); }
+                catch (Exception ex) { LogError("held-unconfigure-" + reason, ex); }
                 LogNote("corpse", $"held corpse loot torn down ({reason}, urgent={urgent}, f={Time.frameCount})");
             }
             else
@@ -3853,7 +4056,7 @@ internal static class ContainersPoolRuntime
                 LogNote("corpse", $"held corpse loot state cleared ({reason}, panel not alive)");
             }
         }
-        catch (Exception ex) { NoteError("held-teardown-" + reason, ex); }
+        catch (Exception ex) { LogError("held-teardown-" + reason, ex); }
     }
 
     /// <summary>Called before ComplexStashPanel.Show (both fast path and native fallback): if our custom
@@ -3863,14 +4066,14 @@ internal static class ContainersPoolRuntime
         if (_worldEnding) return;
         try
         {
-            if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+            if (!KeepReady || ErrorsTripped(GuardFeature.ComplexShowEnter) || panel == null || panel.Pointer == IntPtr.Zero) return;
             if (_complexPanelKey == IntPtr.Zero || panel.Pointer != _complexPanelKey) return;
             if (!_complexPanelMoved) return;
             if (panel._complexPanel == null) { _complexPanelMoved = false; return; }
             panel._complexPanel.transform.localPosition = _complexPanelHomeLocalPos;
             _complexPanelMoved = false;
         }
-        catch (Exception ex) { NoteError("complex-show-enter", ex); }
+        catch (Exception ex) { NoteError(GuardFeature.ComplexShowEnter, ex); }
     }
 
     /// <summary>
@@ -3883,7 +4086,7 @@ internal static class ContainersPoolRuntime
         InventoryEquipment? equipment, SkillManager? skills, InsuranceCompany? insurance, ItemUiContext? itemUiContext)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.FastComplexShow) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (!IsTrackedRaidScreenAlive())
@@ -3986,7 +4189,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("fast-complex-show", ex);
+            NoteError(GuardFeature.FastComplexShow, ex);
             return false;
         }
     }
@@ -3996,7 +4199,7 @@ internal static class ContainersPoolRuntime
         if (_worldEnding) return;
         try
         {
-            if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+            if (!KeepReady || ErrorsTripped(GuardFeature.ComplexShowPost) || panel == null || panel.Pointer == IntPtr.Zero) return;
             if (!IsTrackedRaidScreenAlive()) return;
             var tab = panel._equipmentPanel;
             if (!IsAliveTab(tab)) return;
@@ -4021,7 +4224,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("complex-show-post", ex);
+            NoteError(GuardFeature.ComplexShowPost, ex);
         }
     }
 
@@ -4034,7 +4237,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipComplexUnConfigure(ComplexStashPanel? panel)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.ComplexUnconfigureSkip) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (_complexPanelKey != IntPtr.Zero && panel.Pointer == _complexPanelKey && IsTrackedRaidScreenAlive()
@@ -4059,7 +4262,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("complex-unconfigure-skip", ex);
+            NoteError(GuardFeature.ComplexUnconfigureSkip, ex);
             return false;
         }
     }
@@ -4072,7 +4275,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryKeepComplexStashOnClose(ComplexStashPanel? panel)
     {
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepComplexClose) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (_complexPanelKey != panel.Pointer) return false;
@@ -4138,7 +4341,7 @@ internal static class ContainersPoolRuntime
                         _complexPanelMoved = true;
                     }
                 }
-                catch (Exception ex) { NoteError("corpse-close-complex", ex); }
+                catch (Exception ex) { LogError("corpse-close-complex", ex); }
                 _corpseHeld = true;
                 _corpseHeldEquipmentKey = panel._equipment.Pointer;
                 FlushDeferredItemViews(); // make sure the kept-until-reopen UI has every item view
@@ -4146,10 +4349,10 @@ internal static class ContainersPoolRuntime
                 _corpseTabHidePending = false;
                 _corpseTabHideDelay = 0;
                 try { panel.UI.Dispose(); } // <Show>b__14_0: ItemUiContext.UnregisterView(equipmentContext)
-                catch (Exception ex) { NoteError("corpse-close-ui", ex); }
+                catch (Exception ex) { LogError("corpse-close-ui", ex); }
                 if (HealthyInventoryCompat.DeactivateHeldCorpseRoot)
                 {
-                    try { panel.gameObject.SetActive(false); } catch (Exception ex) { NoteError("corpse-hi-hide", ex); }
+                    try { panel.gameObject.SetActive(false); } catch (Exception ex) { LogError("corpse-hi-hide", ex); }
                 }
                 _complexPanelShown = false;
                 _complexKeptForTabSwitch = false;
@@ -4169,18 +4372,18 @@ internal static class ContainersPoolRuntime
                     _complexPanelMoved = true;
                 }
             }
-            catch (Exception ex) { NoteError("corpse-close-complex", ex); }
+            catch (Exception ex) { LogError("corpse-close-complex", ex); }
             // The clone tab's Hide (~2-2.4 ms: closes its slot views) is deferred to an idle frame; the
             // next corpse open flushes it synchronously if it has not run yet.
             _corpseTabHidePending = true;
             _corpseTabHideDelay = PendingCloseDelayFrames;
             try { panel._containersPanel?.Close(); }
-            catch (Exception ex) { NoteError("corpse-close-containers", ex); }
+            catch (Exception ex) { LogError("corpse-close-containers", ex); }
             try { panel.UI?.Dispose(); }
-            catch (Exception ex) { NoteError("corpse-close-ui", ex); }
+            catch (Exception ex) { LogError("corpse-close-ui", ex); }
             if (HealthyInventoryCompat.DeactivateHeldCorpseRoot)
             {
-                try { panel.gameObject.SetActive(false); } catch (Exception ex) { NoteError("corpse-hi-hide-fallback", ex); }
+                try { panel.gameObject.SetActive(false); } catch (Exception ex) { LogError("corpse-hi-hide-fallback", ex); }
             }
             if (searchActive)
             {
@@ -4197,7 +4400,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-complex-close", ex);
+            NoteError(GuardFeature.KeepComplexClose, ex);
             return false;
         }
     }
@@ -4209,7 +4412,7 @@ internal static class ContainersPoolRuntime
     {
         _tabShowSkipped = false;
         if (_worldEnding) return false;
-        if (!_enabled || tab == null || tab.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepEquipmentShow) || tab == null || tab.Pointer == IntPtr.Zero) return false;
         try
         {
             IntPtr tabKey = tab.Pointer;
@@ -4256,7 +4459,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-equipment-show", ex);
+            NoteError(GuardFeature.KeepEquipmentShow, ex);
             return false;
         }
     }
@@ -4278,7 +4481,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("equipment-show-postfix", ex);
+            LogError("equipment-show-postfix", ex);
         }
     }
 
@@ -4310,7 +4513,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("equipment-offcanvas", ex);
+            LogError("equipment-offcanvas", ex);
             return false;
         }
     }
@@ -4319,7 +4522,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipPlayerEquipmentHide(EquipmentTab? tab)
     {
         if (_worldEnding) return false;
-        if (!_enabled || tab == null || tab.Pointer == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepEquipmentHide) || tab == null || tab.Pointer == IntPtr.Zero) return false;
         try
         {
             if (tab.Pointer != _playerEquipmentTabKey) return false;
@@ -4341,7 +4544,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-equipment-hide", ex);
+            NoteError(GuardFeature.KeepEquipmentHide, ex);
             return false;
         }
     }
@@ -4350,7 +4553,7 @@ internal static class ContainersPoolRuntime
     internal static bool TrySkipPlayerEquipmentClose(UIElement? element)
     {
         if (_worldEnding) return false;
-        if (!_enabled || element == null || _playerEquipmentTabKey == IntPtr.Zero) return false;
+        if (!KeepReady || ErrorsTripped(GuardFeature.KeepEquipmentClose) || element == null || _playerEquipmentTabKey == IntPtr.Zero) return false;
         try
         {
             if (element.Pointer != _playerEquipmentTabKey) return false;
@@ -4373,7 +4576,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("keep-equipment-close", ex);
+            NoteError(GuardFeature.KeepEquipmentClose, ex);
             return false;
         }
     }
@@ -4589,7 +4792,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("fix-pockets-after-show", ex);
+            LogError("fix-pockets-after-show", ex);
         }
     }
 
@@ -4627,7 +4830,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("fix-pockets-order", ex);
+            LogError("fix-pockets-order", ex);
         }
     }
 
@@ -4810,7 +5013,7 @@ internal static class ContainersPoolRuntime
                 list.RemoveAt(last);
                 if (gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) continue;
                 try { gv.transform.SetParent(owner.transform, false); }
-                catch (Exception ex) { NoteError("gv-pool-parent", ex); continue; }
+                catch (Exception ex) { LogError("gv-pool-parent", ex); continue; }
                 if (GridViewTemplates.Count > 512) GridViewTemplates.Clear();
                 GridViewTemplates[gv.Pointer] = key;
                 result = gv;
@@ -4821,7 +5024,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("gv-pool-take", ex);
+            LogError("gv-pool-take", ex);
             return false;
         }
     }
@@ -4841,7 +5044,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("gv-pool-remember", ex);
+            LogError("gv-pool-remember", ex);
         }
     }
 
@@ -4978,7 +5181,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("gv-show-enter", ex);
+            LogError("gv-show-enter", ex);
         }
     }
 
@@ -4992,7 +5195,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("gv-show-exit", ex);
+            LogError("gv-show-exit", ex);
         }
     }
 
@@ -5026,7 +5229,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("defer-itemview", ex);
+            LogError("defer-itemview", ex);
             return false;
         }
     }
@@ -5039,7 +5242,7 @@ internal static class ContainersPoolRuntime
             for (int i = DeferredItemViews.Count - 1; i >= 0; i--)
                 if (DeferredItemViews[i].GridKey == gridKey) DeferredItemViews.RemoveAt(i);
         }
-        catch (Exception ex) { NoteError("defer-cancel", ex); }
+        catch (Exception ex) { LogError("defer-cancel", ex); }
     }
 
     /// <summary>
@@ -5069,7 +5272,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("defer-slot", ex);
+            LogError("defer-slot", ex);
             return false;
         }
     }
@@ -5090,7 +5293,7 @@ internal static class ContainersPoolRuntime
             }
             if (removed > 0) LogOnce("defer-slot-cancelled", $"defer: SlotView.Close cancelled {removed} pending slot icon(s) before creation");
         }
-        catch (Exception ex) { NoteError("defer-slot-cancel", ex); }
+        catch (Exception ex) { LogError("defer-slot-cancel", ex); }
     }
 
     internal static void ClearDeferredItemViews()
@@ -5158,7 +5361,7 @@ internal static class ContainersPoolRuntime
                 // The container icon was skipped during Show while this handler ran with a null ItemView;
                 // re-apply the current search overlay/progress state now that the icon exists.
                 try { ssv.SearchOperationsChangedHandler(); }
-                catch (Exception ex) { NoteError("deferred-slot-search", ex); }
+                catch (Exception ex) { LogError("deferred-slot-search", ex); }
             }
         }
         finally { _deferSlotCreating = false; }
@@ -5192,7 +5395,7 @@ internal static class ContainersPoolRuntime
                 var e = DeferredSlotIcons[0];
                 DeferredSlotIcons.RemoveAt(0);
                 try { CreateDeferredSlotIcon(ref e); }
-                catch (Exception ex) { NoteError("deferred-slot-create", ex); }
+                catch (Exception ex) { LogError("deferred-slot-create", ex); }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= _deferredItemViewBudgetMs) return;
             }
@@ -5202,7 +5405,7 @@ internal static class ContainersPoolRuntime
                 var e = DeferredItemViews[last];
                 DeferredItemViews.RemoveAt(last);
                 try { CreateDeferredItemView(ref e); }
-                catch (Exception ex) { NoteError("deferred-create", ex); }
+                catch (Exception ex) { LogError("deferred-create", ex); }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= _deferredItemViewBudgetMs) return;
             }
@@ -5214,14 +5417,14 @@ internal static class ContainersPoolRuntime
                 {
                     if (iv != null && iv.Pointer != IntPtr.Zero && iv.m_CachedPtr != IntPtr.Zero) iv.Kill();
                 }
-                catch (Exception ex) { NoteError("parked-kill", ex); }
+                catch (Exception ex) { LogError("parked-kill", ex); }
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= _deferredItemViewBudgetMs) return;
             }
         }
         catch (Exception ex)
         {
-            NoteError("deferred-tick", ex);
+            LogError("deferred-tick", ex);
         }
     }
 
@@ -5257,7 +5460,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("park-root", ex);
+            LogError("park-root", ex);
             return null;
         }
     }
@@ -5277,7 +5480,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("park-itemview", ex);
+            LogError("park-itemview", ex);
             return false;
         }
     }
@@ -5336,7 +5539,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("park-pending", ex);
+            LogError("park-pending", ex);
             return false;
         }
     }
@@ -5356,19 +5559,19 @@ internal static class ContainersPoolRuntime
                 var e = DeferredItemViews[last];
                 DeferredItemViews.RemoveAt(last);
                 try { CreateDeferredItemView(ref e); }
-                catch (Exception ex) { NoteError("deferred-flush", ex); }
+                catch (Exception ex) { LogError("deferred-flush", ex); }
             }
             while (DeferredSlotIcons.Count > 0)
             {
                 var e = DeferredSlotIcons[0];
                 DeferredSlotIcons.RemoveAt(0);
                 try { CreateDeferredSlotIcon(ref e); }
-                catch (Exception ex) { NoteError("deferred-flush-slot", ex); }
+                catch (Exception ex) { LogError("deferred-flush-slot", ex); }
             }
         }
         catch (Exception ex)
         {
-            NoteError("deferred-flush-outer", ex);
+            LogError("deferred-flush-outer", ex);
         }
     }
 
@@ -5400,7 +5603,7 @@ internal static class ContainersPoolRuntime
                 // Same lookup as ContainedGridsView.CreateGrids: the prefab is chosen by the item's
                 // GridLayoutComponent template layout name ("UI/Rig Layouts/<LayoutName>").
                 GridLayoutComponent? glc = null;
-                try { glc = item.GetItemComponent<GridLayoutComponent>(); } catch (Exception ex) { NoteError("grid-key-comp", ex); return null; }
+                try { glc = item.GetItemComponent<GridLayoutComponent>(); } catch (Exception ex) { LogError("grid-key-comp", ex); return null; }
                 if (glc != null && glc.Template != null)
                 {
                     string name = glc.Template.LayoutName;
@@ -5412,7 +5615,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("grid-key", ex);
+            LogError("grid-key", ex);
         }
         return null;
     }
@@ -5476,7 +5679,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("grid-pool-take", ex);
+            LogError("grid-pool-take", ex);
             state = null;
         }
         return false;
@@ -5492,7 +5695,7 @@ internal static class ContainersPoolRuntime
             if (GridKeys.Count > 256) GridKeys.Clear();
             GridKeys[result.Pointer] = state.Substring(1);
         }
-        catch (Exception ex) { NoteError("grid-pool-remember", ex); }
+        catch (Exception ex) { LogError("grid-pool-remember", ex); }
     }
 
     /// <summary>SearchableItemView Show cleanup lambda prefix: normally UIElement.Close(oldGrids) +
@@ -5538,10 +5741,10 @@ internal static class ContainersPoolRuntime
                     }
                 }
             }
-            catch (Exception ex) { NoteError("grid-pool-children", ex); }
-            try { if (grids.UI != null) grids.UI.Dispose(); } catch (Exception ex) { NoteError("grid-pool-ui", ex); }
-            try { if (grids.gameObject.activeSelf) grids.gameObject.SetActive(false); } catch (Exception ex) { NoteError("grid-pool-off", ex); }
-            try { grids.transform.SetParent(null, false); } catch (Exception ex) { NoteError("grid-pool-parent", ex); }
+            catch (Exception ex) { LogError("grid-pool-children", ex); }
+            try { if (grids.UI != null) grids.UI.Dispose(); } catch (Exception ex) { LogError("grid-pool-ui", ex); }
+            try { if (grids.gameObject.activeSelf) grids.gameObject.SetActive(false); } catch (Exception ex) { LogError("grid-pool-off", ex); }
+            try { grids.transform.SetParent(null, false); } catch (Exception ex) { LogError("grid-pool-parent", ex); }
             if (owner != null)
             {
                 try { owner._containedGridsView = null!; } catch { }
@@ -5558,7 +5761,7 @@ internal static class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
-            NoteError("grid-pool-cleanup", ex);
+            LogError("grid-pool-cleanup", ex);
             return false;
         }
     }

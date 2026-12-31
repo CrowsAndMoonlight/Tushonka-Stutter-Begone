@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TushonkaStutterBegone</AssemblyName>
     <RootNamespace>TushonkaStutterBegone</RootNamespace>
-    <VersionPrefix>1.9.2</VersionPrefix>
+    <VersionPrefix>1.9.3</VersionPrefix>
     <Version Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)-dev</Version>
     <Version Condition="'$(Diagnostic)' == 'true'">$(VersionPrefix)-diag</Version>
     <Version Condition="'$(Profiling)' != 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)</Version>
@@ -33,6 +33,10 @@
     <Profiling Condition="'$(Profiling)' == ''">false</Profiling>
     <Diagnostic Condition="'$(Diagnostic)' == ''">false</Diagnostic>
   </PropertyGroup>
+
+  <Target Name="TSBValidateBuildMode" BeforeTargets="BeforeBuild">
+    <Error Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' == 'true'" Text="Profiling=true and Diagnostic=true cannot be combined; pick one build mode." />
+  </Target>
 
   <PropertyGroup Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">
     <DefineConstants>$(DefineConstants);TSB_PROFILING</DefineConstants>

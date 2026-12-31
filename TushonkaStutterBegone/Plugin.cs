@@ -25,11 +25,11 @@ public sealed class Plugin : BasePlugin
     public const string PluginGuid = "com.crowsandmoonlight.tushonkastutterbegone";
     public const string PluginName = "Tushonka-Stutter-Begone";
 #if TSB_PROFILING
-    public const string PluginVersion = "1.9.2-dev";
+    public const string PluginVersion = "1.9.3-dev";
 #elif TSB_DIAG
-    public const string PluginVersion = "1.9.2-diag";
+    public const string PluginVersion = "1.9.3-diag";
 #else
-    public const string PluginVersion = "1.9.2";
+    public const string PluginVersion = "1.9.3";
 #endif
 
     public override void Load()
@@ -311,6 +311,19 @@ public sealed class Plugin : BasePlugin
             statuses.TryGetValue("SlotView.CreateItemView", out var scStatus) && scStatus == "ok"
             && statuses.TryGetValue("SlotView.Close", out var svcStatus) && svcStatus == "ok");
 
+        // Fail-closed gate for the keep-alive/fast-show/prewarm machinery: if any of its hooks failed to
+        // apply, none of the keep logic runs and the vanilla Show/Close paths handle everything.
+        // GridView.PrepareItems repair is an independent finalizer safety net and GameObject.get_activeSelf
+        // has its own gate (EnableItemsPanelKeepActive).
+        bool keepHooksOk = true;
+        foreach (var st in statuses)
+        {
+            if (st.Key == "GridView.PrepareItems repair" || st.Key == "GameObject.get_activeSelf") continue;
+            if (st.Value != "ok") { keepHooksOk = false; break; }
+        }
+        ContainersPoolRuntime.EnableKeepAlive(keepHooksOk);
+        HudKeepAliveRuntime.SetHooksOk(keepHooksOk);
+
 #if TSB_PROFILING
         if (profilingOn)
         {
@@ -407,15 +420,23 @@ public class ModRuntime : MonoBehaviour
 {
     private void Update()
     {
-#if TSB_PROFILING
-        if (ContainersPoolRuntime.ProfilingActive)
+        // Boundary guard: an exception escaping Update would abort the rest of TSB's per-frame work.
+        try
         {
-            Diag.Tick();
-            ProfilerRuntime.OnFrameTick();
-        }
+#if TSB_PROFILING
+            if (ContainersPoolRuntime.ProfilingActive)
+            {
+                Diag.Tick();
+                ProfilerRuntime.OnFrameTick();
+            }
 #endif
-        HudKeepAliveRuntime.Tick();
-        ContainersPoolRuntime.Tick();
+            HudKeepAliveRuntime.Tick();
+            ContainersPoolRuntime.Tick();
+        }
+        catch (Exception ex)
+        {
+            ContainersPoolRuntime.LogError("mod-update", ex);
+        }
     }
 
     private void OnApplicationQuit()

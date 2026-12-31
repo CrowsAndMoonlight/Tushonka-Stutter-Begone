@@ -14,7 +14,7 @@
     Requires ilspycmd (pass -IlSpyCmd, set $env:ILSPYCMD, or have ilspycmd on PATH).
 
 .EXAMPLE
-    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.4.0
+    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.5.0
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -92,8 +92,7 @@ try {
     Check ($extraTypes.Count -eq 0) "types: no unexpected types" ($(if ($extraTypes.Count) { "unexpected: " + ($extraTypes -join ", ") } else { $typeFiles -join ", " }))
     Check ($missingTypes.Count -eq 0) "types: all expected types present" ($(if ($missingTypes.Count) { "missing: " + ($missingTypes -join ", ") } else { "$($allowed.Count) types" }))
 
-    $forbiddenTypes = @('ProfilerRuntime', 'EventLogWriter', 'class Diag', 'class Models', 'ProfileStatus',
-                        'LogForeignHarmonyOwners', 'IsTsbHarmonyId',
+    $forbiddenTypes = @('ProfilerRuntime', 'EventLogWriter', 'class Diag', 'ProfileStatus',
                         'HideoutShootingRangeStatusPostfix', 'OnShootingRangeStatus',
                         'LogDiagReportOnce', 'LogLoadedPlugins', 'InitDiagnosticSimulation', 'SimulatedOwnerPrefix',
                         'LogDiagTriggers', 'DescribeForeignPatches', 'SimulateUnknownPatch', 'tsb.diag.simulation')
@@ -136,7 +135,8 @@ try {
 
     # 5. Diagnostic phrase scan (decompiled text)
     $phrases = @('world ending', 'raid UI reset', 'corpse UI reset', 'stale corpse', 'defer:', 'keep-alive:',
-                 'prewarm:', 'prebuild:', 'compat:', 'timing:', 'events-', 'show enter', 'hide enter',
+                 'prewarm:', 'prebuild:', 'compat:', 'lootradius: ', 'nearby panel rebuilt', 'nearby panel closed',
+                 'timing:', 'events-', 'show enter', 'hide enter',
                  'non-raid controller', 'frame_stutter', 'jsonl',
                  'harmony shared target', 'harmony conflict report', 'keep-alive hook set',
                  'state sweep', '[Tushonka-Stutter-Begone]', 'Event log',
@@ -155,6 +155,7 @@ try {
     $binaryPhrases = New-Object 'System.Collections.Generic.List[string]'
     foreach ($p in @('Event log', 'events-', 'jsonl', 'Profiling', 'Profiler', 'ProfilerRuntime', 'EventLogWriter',
                      'frame_stutter', 'profile_status', 'timing:', 'keep-alive:', 'prebuild:', 'compat:',
+                     'lootradius: ', 'nearby panel rebuilt', 'nearby panel closed',
                      'world ending', 'raid UI reset', 'corpse UI reset', 'defer:', 'stale corpse', 'show enter',
                      'hide enter', 'non-raid controller', 'OnShootingRangeStatus', 'harmony conflict report',
                      'harmony shared target', 'keep-alive hook set', 'state sweep', '[Tushonka-Stutter-Begone]',

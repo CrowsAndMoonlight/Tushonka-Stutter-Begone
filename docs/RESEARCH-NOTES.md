@@ -5,23 +5,26 @@ not repeated. Numbers are from single runs (indicative, not statistically rigoro
 
 ## Build modes
 
-- **Release (no profiling, no debug):**
-  `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -o .\build-release`
-  Default `Profiling=false`: `ProfilerRuntime.cs`, `EventLogWriter.cs`, `Models.cs`, `Diag.cs` are
-  excluded from compilation, all logging helpers in `ContainersPoolRuntime` compile to no-ops, no
-  JSONL files, no PlayerLoop markers, no per-hook status logs (only a single `loaded` line).
-- **Development / diagnostics:**
-  `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build`
-  Defines `TSB_PROFILING`: event JSONL profiler + PlayerLoop stage timing + `Diag.cs` timers. The
-  profiling build exposes `Profiling\Enabled` in the config (default true) to enable/disable the
-  profiler + diagnostics at startup; release builds contain no profiling code, no diagnostics and
-  no `Profiling` config section. Logging helpers are `[Conditional("TSB_PROFILING")]` so release
-  builds compile out all logging calls and argument evaluation.
-- Release metadata: version `1.9.0` (dev `1.9.0-dev`), plugin GUID
-  `com.crowsandmoonlight.tushonkastutterbegone`, repository/source/license links embedded as
-  `AssemblyMetadata` attributes. Config keys: `General\Enabled`, `General\Prewarm`,
-  `General\DeferredBudgetMs` (clamped 0.2-5.0, default 1.0).
-- Other properties: `-p:SPTRoot=<path>` (default `C:\SPT`).
+- **Release (fixes only):** `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -o .\build-release`
+  `ProfilerRuntime.cs`, `EventLogWriter.cs`, `Models.cs` and `Diag.cs` are excluded from compilation;
+  logging/diagnostic helpers compile to no-ops (`Conditional` on `TSB_PROFILING`/`TSB_DIAG`); no JSONL
+  files, no PlayerLoop markers, no per-hook status logs (only the single `loaded` LogInfo line plus the
+  bounded `compatibility fallback` LogWarning call in `CompatGuard`).
+- **Diagnostic (log only):** `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Diagnostic=true -o .\build-diag`
+  Defines `TSB_DIAG`: TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`prewarm:`/`compat:`/`hud:`
+  diagnostics go to LogOutput.log, plus the diag Harmony report and `[Diagnostic] SimulateUnknownPatch`.
+  The profiler/Diag timer hooks stay excluded (lighter hook footprint).
+- **Profiling (dev):** `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build-dev`
+  Defines `TSB_PROFILING`: adds the JSONL event profiler (`events-*.jsonl`), PlayerLoop stage timing,
+  `Diag.cs` timers and the `Profiling\Enabled` config key (default true) in addition to the diagnostics.
+- **Version/config:** single source `<VersionPrefix>` in `TushonkaStutterBegone.csproj` (currently 2.5.0;
+  the build generates `PluginVersion.g.cs` for `2.5.0` / `2.5.0-diag` / `2.5.0-dev`). Plugin GUID
+  `com.crowsandmoonlight.tushonkastutterbegone`; repository/source/license links embedded as
+  `AssemblyMetadata` attributes. Release config keys: `General\Enabled`, `General\Prewarm`,
+  `General\DeferredBudgetMs` (clamped 0.2-5.0, default 1.0), `Compatibility\AutoFallback`; diag/dev
+  add `[Diagnostic] SimulateUnknownPatch`, dev adds `[Profiling] Enabled`.
+- Other properties: `-p:SPTRoot=<path>` (default `C:\SPT`). Pure-logic tests: `tests/TsbLogicTests`;
+  CI: `.github/workflows/ci.yml`.
 
 ## Where the time goes (v1.7.0 release measurements, baseline ≈ 6.8–7.6 ms)
 
@@ -1023,6 +1026,17 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
 
 - **Release smoke test:** release DLL **145,920 bytes** SHA-256 `B7FAE55EF64FAAAE5CA280E05EB050F301E48F3FB17E94A473D1F1B60405C7BA` deployed (2.5.0-diag backed up; test install restored to UIFixes 7.0.2 with LootRadius 1.6.0, Keycard Pouch 1.5.2, DynamicMaps, HealthyInventory, LiveGearPreview, SPTushonka, Configuration Manager); user: "Test done". `tsb-250\LogOutput-2.5.0-release-smoke.log`: `LogOutput.log` 1,988 lines / 201,408 bytes; `ErrorLog.log` 0 bytes; config 4 release keys (`AutoFallback=true`, `Enabled=true`, `Prewarm=true`, `DeferredBudgetMs=0.5`; header `created by plugin v2.5.0`); TSB lines only `Loading [Tushonka-Stutter-Begone 2.5.0]`, two standard Il2CppInterop warnings (`UIElement.Close` share-body, `GameObject.get_activeSelf` inlined), `Registered mono type TushonkaStutterBegone.ModRuntime`, `Tushonka-Stutter-Begone 2.5.0 loaded.`; zero `compat:` / `keep-alive:` / `prewarm:` / `prebuild:` / `timing:` / `defer:` / `world:` / `lootradius:` bridge / `compatibility fallback` lines and no TSB warnings/errors; no `events-*.jsonl` directory. External noise only: bot-handbook `node for item id ... is null`, missing Scav quest `6b3675ba4b37c931083f67ec`.
 - **v2.5.0 release artifacts:** `Tushonka-Stutter-Begone-2.5.0.zip` **67,530 bytes**, SHA256 `926217A0559741F82C2B5D2482DA718ECA814C5D347C9256DB92FB8A42294623`; `Tushonka-Stutter-Begone-2.5.0-dev.zip` **101,209 bytes**, SHA256 `7B4D8F9A69E8F3C94EB1D7F05C0D254DA0A6995E2FA154C0B4A6BAE4ACF874E1`. ZIP contents: `BepInEx/plugins/Tushonka-Stutter-Begone/TushonkaStutterBegone.dll`, `LICENSE`, `README.md` (dev adds `DEV-README.txt`); `testzip` OK; embedded DLL SHA-256 matches the standalone build artifacts (release `B7FAE55E...C7BA`, dev `DE97E2F3...7D96`); embedded README matches repo README. Published as GitHub releases `v2.5.0` (standalone release DLL + release ZIP) and `v2.5.0-dev` (prerelease; standalone dev DLL + dev ZIP) with notes in `tsb-250\release-250\notes.md` / `tsb-250\release-250-dev\notes.md`.
+
+### Post-release code review and cleanup (v2.5.0 source, no behavior change)
+
+- Full source/docs/tooling review after 2.5.0: no functional defects found; changes were outdated/unnecessary cleanup only.
+  - Stale comments corrected: `_worldEnding` / `OnWorldEnding` no longer claim a `GameWorld.Dispose` hook (world end is driven by the liveness watchdog / reset paths), and layout-pool prewarm comments no longer cite Keycard Pouch as folding the pool (2.5.0 excludes only pouch grids instead).
+  - `ContainersPoolRuntime.Prewarm` corpse-warm step replaced the dummy `var unused` local with a discard (`_ = owner.ContainerName;`) plus comment; compiled output unchanged.
+  - `tools/audit-release.ps1`: example version 2.5.0, removed stale forbidden identifiers from older releases, added diag phrase/binary guards for LootRadius bridge strings (`lootradius: `, `nearby panel rebuilt`, `nearby panel closed`).
+  - `analysis/*.py`: removed the legacy `C:\SPT\InventoryProfiler` / `inventory-events-*.jsonl` fallback.
+  - `.gitignore` now ignores `build-*/`; untracked scratch files were removed from the working tree.
+  - README streamlined for 2.5.0 (current kept-screen behavior, single kept-screen performance table, compact verification); RESEARCH-NOTES build-modes section updated to release/diag/dev and the 2.5.0 single-version source.
+- Verification: rebuilt release / diag / dev from the cleaned source -> byte-identical SHA256 to the validated/published 2.5.0 builds (`B7FAE55EF64FAAAE5CA280E05EB050F301E48F3FB17E94A473D1F1B60405C7BA` release 145,920 bytes; `BF08898537EA2C18E9230A19A83ECDD7DD69F224CD2412812A90DC8A3742C05F` diag 196,096 bytes; `DE97E2F3FFFF105F898DD578A745B36370210A2BB3F9442CC86B3E2B4B837D96` dev 243,200 bytes); tests 17/17; updated release audit PASS 16/16 (`-ExpectedVersion 2.5.0`); `spt-il2cpp-doctor scan` CLEAN. No runtime behavior change, so the published 2.5.0 release/dev artifacts remain current.
 
 ## Useful tools (outside repo, in temp)
 

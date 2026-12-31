@@ -4,7 +4,6 @@ import os
 import sys
 
 DEFAULT_DIR = r"C:\SPT\Tushonka-Stutter-Begone"
-LEGACY_DIR = r"C:\SPT\InventoryProfiler"
 
 
 def load(path):
@@ -26,7 +25,7 @@ def main():
         path = sys.argv[1]
     else:
         files = sorted(
-            glob.glob(os.path.join(DEFAULT_DIR, "events-*.jsonl")) + glob.glob(os.path.join(LEGACY_DIR, "inventory-events-*.jsonl")),
+            glob.glob(os.path.join(DEFAULT_DIR, "events-*.jsonl")),
             key=os.path.getmtime,
             reverse=True,
         )

@@ -68,7 +68,7 @@ If an unknown mod has Harmony patches on any TSB target or on a sensitive EFT in
 
 - Method-level rules fold only what depends on the patched method. Examples: `ComplexStashPanel.Show` folds corpse-keep + deferral; `SimpleStashPanel.Show` folds panel-keep + deferral; `GridView.CanDrag` folds gridview-pool; `SlotView.CanAccept`/`AcceptItem` fold nothing; `InventoryScreen.Close` folds screen-keep; `GridView.PrepareItems` folds prepare-repair.
 - Unknown methods on sensitive classes keep the conservative fallbacks: lifecycle classes fold keep-alive/prewarm + deferral (`ContainersPanel` also folds slot-pool); `UIElement` and grid/slot classes fold everything.
-- **Partial fallback:** folding only pools, deferral or `PrepareRepair` no longer resets kept raid UI. Only folds touching a keep feature or `Prewarm` trigger the raid-scope reset, and pending deferred views are flushed only when deferral folds are added or a reset is due.
+- **Partial fallback:** folding only pools, deferral or `PrepareRepair` does not reset kept raid UI. Only folds touching a keep feature or `Prewarm` trigger the raid-scope reset, and pending deferred views are flushed only when deferral folds are added or a reset is due.
 - `GameObject.get_activeSelf`: panel-keep folds. `GameWorld.OnGameStarted`: no fold (only the `__runOriginal` postfix guard applies).
 
 The scan runs on the first game frame, at raid start and every ~10 s; the fold mask is sticky until the game restarts. With `AutoFallback = false` the scan is disabled.
@@ -95,36 +95,31 @@ The fallback only sees Harmony patches. A mod that patches natively, or only pol
 
 ## Performance
 
-Indicative worst-frame numbers from development builds on SPT 5.0.1 (single runs; hardware and scene load vary; baseline frame time ~6.5-8 ms; `DeferredBudgetMs` 0.5 in most tests). Deltas are worst frame minus that event's baseline. 2.2.0-2.4.0 are compatibility/architecture releases and leave the measured hot paths unchanged. 2.5.0 restores the kept screen with UIFixes/LootRadius and the layout/GridView pools with Keycard Pouch, so the kept-screen measurements above apply again with those mods installed (LootRadius still performs its nearby scan and panel build per plain open, as it does in vanilla).
+Indicative worst-frame numbers from development builds on SPT 5.0.1 (single runs; hardware and scene load vary; baseline frame time ~6.5-8 ms; `DeferredBudgetMs` 0.5 in most tests; kept-screen path active). Deltas are worst frame minus that event's baseline.
 
-| Scenario | v1.7.0 / earlier dev | v1.8.0 | v1.9.0 dev |
-|---|---|---|---|
-| Plain Gear open / close | ~9.6-11.2 / 9.6-12.5 ms | ~8.5-10 / ~9-11 ms | follow-up ~8-11 ms; first open ~22-24 ms (delta ~+15-17), first close ~15-16 ms (delta ~+8); later closes ~8-10 ms (delta ~+1-3) |
-| Gear <-> Health tab switch | 14.8-18.7 ms | 8.2-9.5 ms typical | unchanged (~8-11 ms typical) |
-| Gear <-> Health with corpse open | 18.9-26.5 ms | 10.4-10.8 ms | unchanged (~10-11 ms) |
-| Gear <-> Health with container open | - | 10.1-10.6 ms | unchanged (~10-11 ms) |
-| Loot container open | 19.3-24.9 ms | 10.6-13.7 ms | open-frame delta ~+2-4 ms typical; heavy 22-item crate +4.2 ms (4 in-frame + 18 deferred); first container of raid ~+7.8 ms; deferred fill on quiet frames |
-| Loot container close | 12.8-14.0 ms | 10.5-12.5 ms | unchanged/smooth |
-| Corpse open | 31-45 ms | ~18-21 light, ~27-31 heavy | open-frame delta ~+1.5-5.5 ms typical (48-item corpse +3.8 ms: 4 in-frame + 37 deferred); fill over ~0.3-0.5 s |
-| Corpse close | 14.2-18.7 ms | ~12-14 ms | smooth; same-corpse reopen reuses held UI instantly |
-| First inventory open per raid | ~45-54 ms | ~34 ms | ~22-24 ms (delta ~+15-17 ms) |
-| First inventory close after first open | ~17-19 ms | ~15-19 ms | ~15-16 ms (delta ~+8 ms); later closes delta ~+1-3 ms |
+| Scenario | Worst frame |
+|---|---|
+| Plain Gear open / close | Follow-up open ~8-11 ms; first open ~22-24 ms (delta ~+15-17), first close ~15-16 ms (delta ~+8); later closes ~8-10 ms (delta ~+1-3) |
+| Gear <-> Health tab switch | ~8-11 ms typical |
+| Gear <-> Health with corpse open | ~10-11 ms |
+| Gear <-> Health with container open | ~10-11 ms |
+| Loot container open | Open-frame delta ~+2-4 ms typical; heavy 22-item crate +4.2 ms (4 in-frame + 18 deferred); first container of raid ~+7.8 ms; deferred fill on quiet frames |
+| Loot container close | Smooth (no significant spike) |
+| Corpse open | Open-frame delta ~+1.5-5.5 ms typical (48-item corpse +3.8 ms: 4 in-frame + 37 deferred); fill over ~0.3-0.5 s |
+| Corpse close | Smooth; same-corpse reopen reuses held UI instantly |
+| First inventory open per raid | ~22-24 ms (delta ~+15-17 ms) |
+| First inventory close after first open | ~15-16 ms (delta ~+8 ms); later closes delta ~+1-3 ms |
 
-Remaining costs are mostly EFT-internal: rebuilding corpse/loot grid wrappers, canvas rebuilds for visible content, first-time `InventoryScreen.Show(full)` setup, first-close screen-manager/HUD-restore cold work, and `Diz.Jobs` main-thread continuations (~4.5-6.5 ms) for item icons never seen before in the session (cached afterwards). Deploy has a one-time ~40-45 ms prebuild frame plus an ~8 ms quiet-frame quest-warning prebuild (larger with HealthyInventory and/or LiveGearPreview).
+Remaining costs are mostly EFT-internal: rebuilding corpse/loot grid wrappers, canvas rebuilds for visible content, first-time `InventoryScreen.Show(full)` setup, first-close screen-manager/HUD-restore cold work, and `Diz.Jobs` main-thread continuations (~4.5-6.5 ms) for item icons never seen before in the session (cached afterwards). Deploy has a one-time ~40-45 ms prebuild frame plus an ~8 ms quiet-frame quest-warning prebuild (larger with HealthyInventory and/or LiveGearPreview). 2.5.0 restores the kept screen with UIFixes/LootRadius and the layout/GridView pools with Keycard Pouch; LootRadius still performs its nearby scan and panel build per plain open, as it does in vanilla. Earlier-version measurements and per-build timings are in `docs/RESEARCH-NOTES.md`.
 
 ## Verification
 
 - Tested on SPT 5.0.1 (player and scav) across raids, hideout and shooting range: inventory open/close, corpse and container loot, Gear <-> Health switches, held-corpse reopen, Quick Use bars, quest warning, and item drag/click interactions.
 - **2.5.0** tested with Tyfon.UIFixes 7.0.2 and 7.1.0, DrakiaXYZ-LootRadius 1.6.0, Keycard Pouch 1.5.2, DynamicMaps 1.4.1, HealthyInventory 2.1.1, LiveGearPreview 1.5.0, SPTushonka 5.0.1 and Configuration Manager 19.0.0:
-  - 2.5.0-diag UIFixes 7.0.2 only: `9 TSB target(s) shared, 13 sensitive neighbor method(s), 0 unknown trigger source(s), blocked=quick-access-keep`; kept screen close/fast-show + LiveGearPreview re-show active, Quick Use bar and hideout window restore normal; zero TSB errors, `ErrorLog.log` 0 bytes.
-  - 2.5.0-diag LootRadius 1.6.0 only: `7 TSB target(s) shared, 6 sensitive neighbor method(s), 0 unknown trigger source(s), blocked=none`; kept screen + nearby-panel bridge cycled ~39 times (closed on kept close, rebuilt fresh on fast-show) with zero bridge failures; nearby list, drops/pickups, quest-item lock, container/corpse tab keep verified; zero TSB errors, `ErrorLog.log` 0 bytes.
-  - 2.5.0-diag all mods (UIFixes 7.0.2): `12 TSB target(s) shared, 15 sensitive neighbor method(s), 0 unknown trigger source(s), blocked=quick-access-keep`; kept screen + bridge 28 closes / 23 rebuilds, zero failures; layout/GridView pools active with pouch grids excluded (`grid-pool: reused ContainedGridsView` / `pooled GridView clone`, layout prewarm queued 77 layouts); pouch slot/map selector (18 grids) worked; container loot tab-switch keep active under LootRadius; zero TSB errors, `ErrorLog.log` 0 bytes.
-  - 2.5.0-diag all mods with UIFixes 7.1.0: same compat report/folds, kept screen + bridge (14 closes / 11 rebuilds) + pools + container tab keep active, zero failures; zero TSB errors, `ErrorLog.log` 0 bytes.
-  - Only external noise in the logs: Keycard Pouch's own auto-fill server-rejected warning and "No backpack or secure container in the container panel" warnings, a HealthyInventory effect-icon coroutine warning, bot-handbook `node for item id ... is null`, missing Scav quest.
-  - Release smoke test (release DLL 145,920 bytes, SHA-256 `B7FAE55E…C7BA`; all mods installed): `LogOutput.log` 1,988 lines / 201,408 bytes; TSB lines only `Loading [Tushonka-Stutter-Begone 2.5.0]`, two standard Il2CppInterop warnings, mono-type registration and `Tushonka-Stutter-Begone 2.5.0 loaded.`; no `compatibility fallback` warnings and no compat/keep-alive/prewarm/defer/bridge lines; `ErrorLog.log` 0 bytes; 4 release config keys; no `events-*.jsonl` directory; user: "Test done".
+  - Four `2.5.0-diag` runs: UIFixes 7.0.2 only, LootRadius 1.6.0 only, all mods with UIFixes 7.0.2, and all mods with UIFixes 7.1.0. Kept screen close/fast-show, LootRadius nearby-panel bridge, Keycard-scoped layout/GridView pooling, container-loot tab-switch keep and all existing shims worked with zero TSB/bridge failures and `ErrorLog.log` 0 bytes; full counts are in `docs/RESEARCH-NOTES.md`.
+  - Release smoke test (release DLL 145,920 bytes, SHA-256 `B7FAE55E…C7BA`; all mods installed): `LogOutput.log` 1,988 lines / 201,408 bytes; TSB lines only `Loading [Tushonka-Stutter-Begone 2.5.0]`, two standard Il2CppInterop warnings, mono-type registration and `Tushonka-Stutter-Begone 2.5.0 loaded.`; no `compatibility fallback` warnings and no compat/keep-alive/prewarm/defer/bridge lines; `ErrorLog.log` 0 bytes; 4 release config keys; no `events-*.jsonl` directory.
 - **Release build:** 0 warnings/errors; `tools/audit-release.ps1` PASS (16 checks: 16 release types, 2 bounded log calls, 4 config binds, no profiler/diagnostic code or strings in decompiled text or raw binary, version 2.5.0); `spt-il2cpp-doctor scan` CLEAN; pure-logic tests 17/17 passed (`tests/TsbLogicTests`, also run by `.github/workflows/ci.yml`).
 - **v2.5.0 artifacts:** release DLL 145,920 bytes, SHA-256 `B7FAE55EF64FAAAE5CA280E05EB050F301E48F3FB17E94A473D1F1B60405C7BA`; dev DLL 243,200 bytes, SHA-256 `DE97E2F3FFFF105F898DD578A745B36370210A2BB3F9442CC86B3E2B4B837D96`. Release/dev ZIP sizes and SHA-256 hashes are listed in the GitHub release notes and `docs/RESEARCH-NOTES.md`.
-- Full per-version validation logs, measurements, native findings and implementation details: [`docs/RESEARCH-NOTES.md`](docs/RESEARCH-NOTES.md).
 
 ## Diagnostic and profiling builds
 

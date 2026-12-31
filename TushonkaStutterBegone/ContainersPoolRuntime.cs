@@ -157,9 +157,10 @@ internal static partial class ContainersPoolRuntime
     private static int _errorTotalSinceReset;
     private static bool _keepSuspended;
     private static bool _suspendResetPending;
-    // Sticky from GameWorld.Dispose cleanup until the next GameWorld.OnGameStarted (or Initialize):
-    // while true every TSB keep/intercept hook bails so EFT's vanilla teardown/close paths run, and
-    // Tick does not prewarm/track anything outside a raid world.
+    // True during raid-world cleanup/teardown (OnWorldEnding, world-start reset, liveness watchdog,
+    // circuit-breaker/compat reset) until the next world start (or Initialize): while true every TSB
+    // keep/intercept hook bails so EFT's vanilla teardown/close paths run, and Tick does not
+    // prewarm/track anything outside a raid world.
     private static bool _worldEnding;
     private static bool _prewarmEnabled;
     private static bool _prewarmScheduled;
@@ -496,10 +497,11 @@ internal static partial class ContainersPoolRuntime
     }
 
     /// <summary>
-    /// Called from the GameWorld.Dispose prefix (raid world ending). TSB's keep-alive state is world-scoped:
-    /// restore every root TSB moved off-canvas and return kept screens, panels and held/prewarmed corpse UI
-    /// to EFT's vanilla closed state before the world and its persistent CommonUI screens are torn down or
-    /// reused by the next raid / hideout / lobby.
+    /// Called from TSB's world-liveness watchdog when the tracked raid GameWorld object is destroyed
+    /// (TSB does not patch GameWorld.Dispose; another mod already patches it). TSB's keep-alive state is
+    /// world-scoped: restore every root TSB moved off-canvas and return kept screens, panels and
+    /// held/prewarmed corpse UI to EFT's vanilla closed state before the world and its persistent
+    /// CommonUI screens are torn down or reused by the next raid / hideout / lobby.
     /// </summary>
     internal static void OnWorldEnding(GameWorld? world, string reason)
     {
@@ -1159,7 +1161,8 @@ internal static partial class ContainersPoolRuntime
         PrewarmPanels.Clear();
         PrewarmQueues.Clear();
         // Layout template prewarm fills the ContainedGridsView pool; skip the whole grid prewarm when
-        // compatibility folds that pool (e.g. Keycard Pouch) so later prewarm stages are not blocked.
+        // compatibility folds that pool (e.g. an unknown mod patching the layout/grid classes) so later
+        // prewarm stages are not blocked.
         _gridPrewarmPending = CompatGuard.Allows(TsbFeature.GridPool);
         _gridPrewarmDelay = PrewarmDelayFrames + 10;
         _gridPrewarmCursor = 0;

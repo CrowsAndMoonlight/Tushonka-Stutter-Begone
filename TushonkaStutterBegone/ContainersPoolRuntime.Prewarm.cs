@@ -39,8 +39,9 @@ internal static partial class ContainersPoolRuntime
         }
         if (!CompatGuard.Allows(TsbFeature.GridPool))
         {
-            // Compatibility folded the layout pool (e.g. Keycard Pouch): stop this prewarm stage so
-            // screen warm / corpse prewarm / player prebuild can proceed without pooled layouts.
+            // Compatibility folded the layout pool (e.g. an unknown mod patching the layout/grid
+            // classes): stop this prewarm stage so screen warm / corpse prewarm / player prebuild can
+            // proceed without pooled layouts.
             _gridPrewarmPending = false;
             _gridPrewarmItems = null;
             _gridPrewarmKeys = null;
@@ -836,7 +837,8 @@ internal static partial class ContainersPoolRuntime
                         if (eq != null)
                         {
                             var owner = ContainerExtensions.GetOwner(eq.Parent);
-                            if (owner != null) { var unused = owner.ContainerName; }
+                            // Evaluate the container-name getter now to warm its localization/cache during deploy prewarm.
+                            if (owner != null) _ = owner.ContainerName;
                         }
                     }
                     catch (Exception ex) { LogError("corpse-warm-owner", ex); }

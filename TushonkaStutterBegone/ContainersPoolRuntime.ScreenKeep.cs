@@ -38,26 +38,14 @@ internal static partial class ContainersPoolRuntime
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
-#if TSB_PROFILING
-            KcBegin();
-#endif
             // Side effects normally performed by InventoryScreen.Close.
             try { CameraManager.Instance?.Blur(false, 0.5f); } catch (Exception ex) { LogError("keep-close-blur", ex); }
-#if TSB_PROFILING
-            KcMark("Blur");
-#endif
             try { screen._inventoryController?.StopProcesses(); } catch (Exception ex) { LogError("keep-close-stop", ex); }
-#if TSB_PROFILING
-            KcMark("StopProcesses");
-#endif
             try
             {
                 if (screen._inventoryController is EFT.Player.PlayerInventoryController pic) pic.SetNextProcessLocked(true);
             }
             catch (Exception ex) { LogError("keep-close-lock", ex); }
-#if TSB_PROFILING
-            KcMark("SetNextProcessLocked");
-#endif
 
             // Ensure a still-running fade-in cannot leave the kept screen translucent.
             try
@@ -66,9 +54,6 @@ internal static partial class ContainersPoolRuntime
                 if (cg != null && cg.Pointer != IntPtr.Zero && cg.alpha < 0.999f) cg.alpha = 1f;
             }
             catch { }
-#if TSB_PROFILING
-            KcMark("CanvasGroup");
-#endif
 
             try
             {
@@ -82,9 +67,6 @@ internal static partial class ContainersPoolRuntime
                 }
             }
             catch (Exception ex) { LogError("keep-close-coroutine", ex); }
-#if TSB_PROFILING
-            KcMark("Coroutines");
-#endif
 
             // Hide by moving the screen root off-canvas: no CanvasGroup writes, no SetActive, no
             // Selectable notifications, and the canvas keeps its built geometry.
@@ -96,10 +78,6 @@ internal static partial class ContainersPoolRuntime
                 _screenMoved = true;
             }
             catch (Exception ex) { LogError("keep-close-move", ex); }
-#if TSB_PROFILING
-            KcMark("Move");
-            KcEnd();
-#endif
 
             _screenKept = true;
             if (HealthyInventoryCompat.Detected) _hiSkipClosePostfix = true;

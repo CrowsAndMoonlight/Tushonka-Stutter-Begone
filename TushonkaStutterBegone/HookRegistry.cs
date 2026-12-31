@@ -19,7 +19,7 @@ namespace TushonkaStutterBegone;
 /// <summary>
 /// Declarative table of every Harmony hook TSB installs. Each entry resolves its target, applies
 /// TSB's prefix/postfix/finalizer and records its status under a stable name (also used by the
-/// diagnostic/profiling builds and the feature gates).
+/// diagnostic build and the feature gates).
 /// </summary>
 internal static class HookRegistry
 {
@@ -54,8 +54,7 @@ internal static class HookRegistry
 
     internal static readonly HookSpec[] Hooks =
     {
-        // Lifecycle / event hooks (recorded into events-*.jsonl by ProfilerRuntime in development builds;
-        // in release builds these hooks only drive the fixes).
+        // Lifecycle / event hooks (drive the fixes and diagnostics).
         new("InventoryScreen.Show(controller)",
             () => AccessTools.Method(typeof(InventoryScreen), "Show", new[] { typeof(InventoryScreen.InventoryScreenController) }),
             prefix: nameof(Patches.ShowControllerPrefix)),
@@ -287,19 +286,10 @@ internal static class HookRegistry
         {
             var prefixMethod = spec.Prefix == null ? null : new HarmonyMethod(AccessTools.Method(typeof(Patches), spec.Prefix));
             var postfixMethod = spec.Postfix == null ? null : new HarmonyMethod(AccessTools.Method(typeof(Patches), spec.Postfix));
-#if TSB_PROFILING
-            HarmonyMethod? finalizerMethod = null;
-            if (spec.Finalizer != null)
-                finalizerMethod = new HarmonyMethod(AccessTools.Method(typeof(Patches), spec.Finalizer));
-            else if (spec.Prefix != null && spec.UseDefaultFinalizer)
-                finalizerMethod = new HarmonyMethod(AccessTools.Method(typeof(Patches), nameof(Patches.Finalizer)));
-            harmony.Patch(target, prefix: prefixMethod, postfix: postfixMethod, finalizer: finalizerMethod);
-#else
             if (spec.Finalizer != null)
                 harmony.Patch(target, finalizer: new HarmonyMethod(AccessTools.Method(typeof(Patches), spec.Finalizer)));
             else
                 harmony.Patch(target, prefix: prefixMethod, postfix: postfixMethod);
-#endif
             CompatGuard.RegisterTarget(target);
             statuses[spec.Name] = "ok";
         }

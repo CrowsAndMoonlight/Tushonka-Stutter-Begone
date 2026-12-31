@@ -25,7 +25,7 @@ public sealed partial class Plugin : BasePlugin
     public const string PluginGuid = "com.crowsandmoonlight.tushonkastutterbegone";
     public const string PluginName = "Tushonka-Stutter-Begone";
     // PluginVersion is generated from VersionPrefix in TushonkaStutterBegone.csproj
-    // (obj/.../PluginVersion.g.cs), which is the single source for release/-diag/-dev versions.
+    // (obj/.../PluginVersion.g.cs), which is the single source for release/-diag versions.
 
     public override void Load()
     {
@@ -53,17 +53,6 @@ public sealed partial class Plugin : BasePlugin
             "AutoFallback",
             true,
             "Automatically fold TSB's affected optimizations back to vanilla behavior when another mod's Harmony patches touch the same inventory UI code paths. Unknown owners trigger fallback; known-compatible mods with active compatibility shims are allowed. Set to false to disable compatibility fallback and keep all TSB features enabled. Requires restarting the game.");
-#if TSB_PROFILING
-        var profilingCfg = Config.Bind(
-            "Profiling",
-            "Enabled",
-            true,
-            "Profiling/dev build only: enables the event profiler (events-*.jsonl) and diagnostic timers. Disable to run the profiling build without profiling overhead. Release builds contain no profiling code. Requires restarting the game.");
-        bool profilingOn = profilingCfg.Value;
-#endif
-#if TSB_PROFILING
-        ContainersPoolRuntime.SetProfilingActive(profilingOn);
-#endif
         CompatGuard.Initialize(Log, autoFallbackCfg.Value);
         ContainersPoolRuntime.Initialize(Log, enabledCfg.Value, prewarmCfg.Value, deferredBudgetCfg.Value);
         HudKeepAliveRuntime.Initialize(enabledCfg.Value);
@@ -89,15 +78,10 @@ public sealed partial class Plugin : BasePlugin
         ContainersPoolRuntime.EnableKeepAlive(keepHooksOk);
         HudKeepAliveRuntime.SetHooksOk(keepHooksOk);
 
-#if TSB_PROFILING
-        if (profilingOn)
-        {
-            Diag.Register(harmony, statuses);
-            ProfilerRuntime.Initialize(Log, statuses);
-        }
-#endif
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
         // Diagnostic-only hook: log the HUD state when the hideout shooting range toggles its HUD panels.
+        // Optional Telemetry bridge (no-op when SPT-Telemetry is not installed): registers the `tushonka`
+        // snapshot and forwards diagnostic log markers to Telemetry's events.jsonl.
         try
         {
             var hideoutCtrl = AccessTools.Inner(typeof(EftBattleUIScreen), "HideoutBattleUIScreenController");
@@ -117,35 +101,18 @@ public sealed partial class Plugin : BasePlugin
                 "Diagnostic",
                 "SimulateUnknownPatch",
                 "",
-                "Diagnostic/dev builds only: semicolon-separated TSB target names (Type.Method, e.g. ComplexStashPanel.Show;GridView.Show) that a simulated unknown Harmony owner patches, to test automatic compatibility fallback. Release builds have no such option.");
+                "Diagnostic builds only: semicolon-separated TSB target names (Type.Method, e.g. ComplexStashPanel.Show;GridView.Show) that a simulated unknown Harmony owner patches, to test automatic compatibility fallback. Release builds have no such option.");
             CompatGuard.InitDiagnosticSimulation(simulateCfg.Value);
         }
         catch (Exception ex) { ContainersPoolRuntime.LogNote("compat", $"diag simulation init failed: {ex.GetType().Name}: {ex.Message}"); }
+        TelemetryBridge.Initialize();
 #endif
 
         AddComponent<ModRuntime>();
-#if TSB_PROFILING
-        if (profilingOn)
-        {
-            ProfilerRuntime.InstallPlayerLoopTiming();
-            Log.LogInfo($"{PluginName} {PluginVersion} loaded. Event log: {(ProfilerRuntime.SessionFile.Length > 0 ? ProfilerRuntime.SessionFile : "<unavailable>")}");
-        }
-        else
-        {
-            Log.LogInfo($"{PluginName} {PluginVersion} loaded (profiling disabled via config).");
-        }
-        Log.LogInfo($"fix Enabled -> {(enabledCfg.Value ? "enabled" : "disabled")}; Prewarm -> {(prewarmCfg.Value ? "enabled" : "disabled")}; DeferredBudgetMs -> {deferredBudgetCfg.Value:F2}; Profiling -> {(profilingOn ? "enabled" : "disabled")}");
-        foreach (var status in statuses)
-        {
-            if (status.Value == "ok")
-            {
-                if (profilingOn) Log.LogInfo($"hook {status.Key} -> ok");
-            }
-            else Log.LogWarning($"hook {status.Key} -> {status.Value}");
-        }
-#elif TSB_DIAG
-        // Diagnostic build (logging only, no profiler/Diag instrumentation hooks): one loaded line, warnings
-        // only for hooks that failed to apply, plus TSB's world/corpse/keep-alive/defer LogNote diagnostics.
+#if TSB_DIAG
+        // Diagnostic build: logging/diagnostics only (no profiler/Diag instrumentation hooks): one loaded
+        // line, warnings only for hooks that failed to apply, plus TSB's world/corpse/keep-alive/defer
+        // LogNote diagnostics and the optional Telemetry bridge.
         Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
         foreach (var status in statuses)
         {
@@ -158,9 +125,6 @@ public sealed partial class Plugin : BasePlugin
 
     public override bool Unload()
     {
-#if TSB_PROFILING
-        if (ContainersPoolRuntime.ProfilingActive) ProfilerRuntime.Shutdown();
-#endif
         return true;
     }
 
@@ -175,12 +139,8 @@ public class ModRuntime : MonoBehaviour
         // Boundary guard: an exception escaping Update would abort the rest of TSB's per-frame work.
         try
         {
-#if TSB_PROFILING
-            if (ContainersPoolRuntime.ProfilingActive)
-            {
-                Diag.Tick();
-                ProfilerRuntime.OnFrameTick();
-            }
+#if TSB_DIAG
+            TelemetryBridge.Tick();
 #endif
             HudKeepAliveRuntime.Tick();
             ContainersPoolRuntime.Tick();
@@ -189,12 +149,5 @@ public class ModRuntime : MonoBehaviour
         {
             ContainersPoolRuntime.LogError("mod-update", ex);
         }
-    }
-
-    private void OnApplicationQuit()
-    {
-#if TSB_PROFILING
-        if (ContainersPoolRuntime.ProfilingActive) ProfilerRuntime.Shutdown();
-#endif
     }
 }

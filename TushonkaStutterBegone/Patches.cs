@@ -19,9 +19,6 @@ internal static class Patches
     internal static void ShowControllerPrefix(
         InventoryScreen __instance,
         InventoryScreen.InventoryScreenController controller
-#if TSB_PROFILING
-        , out CallScope? __state
-#endif
         )
     {
         try
@@ -32,32 +29,9 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("show-controller", ex); }
 
-#if TSB_PROFILING
-        __state = ProfilerRuntime.EnterCall("InventoryScreen.Show(controller)", "inventory_open", ctx =>
-        {
-            if (controller == null) return;
-            ctx.ControllerType = controller.GetType().Name;
-            try { ctx.InRaid = controller.InRaid; } catch { }
-            try { ctx.Tab = controller.InventoryTab.ToString(); } catch { }
-            try { ctx.ShowAsGrid = controller.ShowAsGridContent; } catch { }
-            try
-            {
-                var loot = controller.LootItem;
-                if (loot != null)
-                {
-                    ctx.HasLootItem = true;
-                    ctx.LootItemType = loot.GetType().Name;
-                }
-            }
-            catch { }
-        });
-#endif
     }
 
     internal static bool ShowFullPrefix(InventoryScreen __instance, IHealthController healthController, InventoryController controller, QuestController questController, AchievementsController achievementsController, PrestigeController prestigeController, CompoundItem lootItem, EInventoryTab tab, IEftSession session, ItemContext itemContext, bool showAsGridContent
-#if TSB_PROFILING
-        , out CallScope? __state
-#endif
         )
     {
         bool fast = false;
@@ -66,31 +40,15 @@ internal static class Patches
             fast = ContainersPoolRuntime.TryFastShowScreen(__instance, healthController, controller, questController, achievementsController, prestigeController, lootItem, tab, session, itemContext, showAsGridContent);
             if (!fast)
             {
-                ContainersPoolRuntime.NoteFirstOpenContext(itemContext);
                 ContainersPoolRuntime.EndRaidClose();
             }
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("show-full", ex); }
 
-#if TSB_PROFILING
-        __state = ProfilerRuntime.EnterCall("InventoryScreen.Show(full)", "inventory_open", ctx =>
-        {
-            if (lootItem != null)
-            {
-                ctx.HasLootItem = true;
-                ctx.LootItemType = lootItem.GetType().Name;
-            }
-            try { ctx.Tab = tab.ToString(); } catch { }
-            ctx.ShowAsGrid = showAsGridContent;
-        });
-#endif
         return !fast;
     }
 
     internal static bool ClosePrefix(InventoryScreen __instance
-#if TSB_PROFILING
-        , out CallScope? __state
-#endif
         )
     {
         bool keep = false;
@@ -103,16 +61,10 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("close-prefix", ex); }
 
-#if TSB_PROFILING
-        __state = ProfilerRuntime.EnterCall("InventoryScreen.Close", "inventory_close", null);
-#endif
         return !keep;
     }
 
     internal static void CloseActionPrefix(InventoryScreen.InventoryScreenController __instance
-#if TSB_PROFILING
-        , out CallScope? __state
-#endif
         )
     {
         try
@@ -125,17 +77,11 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("close-action-prefix", ex); }
 
-#if TSB_PROFILING
-        __state = ProfilerRuntime.EnterCall("InventoryScreenController.CloseAction", "inventory_close", null);
-#endif
     }
 
     internal static void ItemsPanelShowPrefix(ItemsPanel __instance, CompoundItem lootItem, bool inRaid,
         ItemContext sourceContext, InventoryController inventoryController, ItemsPanel.EItemsTab currentTab,
         SortingTable sortingTable, SimpleStashPanel.EStashSearchAvailability searchAvailability
-#if TSB_PROFILING
-        , out CallScope? __state
-#endif
         )
     {
         try
@@ -150,17 +96,6 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("items-show", ex); }
 
-#if TSB_PROFILING
-        __state = ProfilerRuntime.EnterCall("ItemsPanel.Show", "items_panel_open", ctx =>
-        {
-            if (lootItem != null)
-            {
-                ctx.HasLootItem = true;
-                ctx.LootItemType = lootItem.GetType().Name;
-            }
-            ctx.InRaid = inRaid;
-        });
-#endif
     }
 
     internal static void ItemsPanelShowPostfix(ItemsPanel __instance)
@@ -174,9 +109,6 @@ internal static class Patches
     }
 
     internal static void UpdateEquipmentPrefix(ItemsPanel __instance
-#if TSB_PROFILING
-        , out CallScope? __state
-#endif
         )
     {
         try
@@ -186,9 +118,6 @@ internal static class Patches
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("update-equipment-prefix", ex); }
 
-#if TSB_PROFILING
-        __state = ProfilerRuntime.EnterCall("ItemsPanel.UpdateEquipment", "update_equipment", null);
-#endif
     }
 
     /// <summary>
@@ -613,7 +542,7 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.HealthPanelShowPost, ex); }
     }
 
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
     internal static void HideoutShootingRangeStatusPostfix(bool status)
     {
         try { HudKeepAliveRuntime.LogState($"HideoutBattleUIScreenController.OnShootingRangeStatus({status})"); }
@@ -632,19 +561,10 @@ internal static class Patches
                 ContainersPoolRuntime.LogNote("world", "world start skipped by foreign prefix (__runOriginal=false) -> TSB stays folded");
                 return;
             }
-#if TSB_PROFILING
-            ProfilerRuntime.OnWorldStarted();
-#endif
             ContainersPoolRuntime.OnWorldStarted(__instance);
             HudKeepAliveRuntime.OnWorldStarted(__instance);
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("world-started", ex); }
     }
 
-#if TSB_PROFILING
-    internal static void Finalizer(CallScope? __state, Exception? __exception)
-    {
-        ProfilerRuntime.ExitCall(__state, __exception);
-    }
-#endif
 }

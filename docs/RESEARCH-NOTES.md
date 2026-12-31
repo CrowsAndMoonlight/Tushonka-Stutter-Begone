@@ -6,23 +6,25 @@ not repeated. Numbers are from single runs (indicative, not statistically rigoro
 ## Build modes
 
 - **Release (fixes only):** `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -o .\build-release`
-  `ProfilerRuntime.cs`, `EventLogWriter.cs`, `Models.cs` and `Diag.cs` are excluded from compilation;
-  logging/diagnostic helpers compile to no-ops (`Conditional` on `TSB_PROFILING`/`TSB_DIAG`); no JSONL
-  files, no PlayerLoop markers, no per-hook status logs (only the single `loaded` LogInfo line plus the
-  bounded `compatibility fallback` LogWarning call in `CompatGuard`).
+  No logging, no diagnostics, no Telemetry bridge, no file output. Logging/diagnostic helpers compile to
+  no-ops (`Conditional` on `TSB_DIAG`); only the single `loaded` LogInfo line and the bounded
+  `compatibility fallback` LogWarning call in `CompatGuard` remain.
 - **Diagnostic (log only):** `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Diagnostic=true -o .\build-diag`
   Defines `TSB_DIAG`: TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`prewarm:`/`compat:`/`hud:`
   diagnostics go to LogOutput.log, plus the diag Harmony report and `[Diagnostic] SimulateUnknownPatch`.
-  The profiler/Diag timer hooks stay excluded (lighter hook footprint).
-- **Profiling (dev):** `dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build-dev`
-  Defines `TSB_PROFILING`: adds the JSONL event profiler (`events-*.jsonl`), PlayerLoop stage timing,
-  `Diag.cs` timers and the `Profiling\Enabled` config key (default true) in addition to the diagnostics.
+  `TelemetryBridge.cs` is compiled only in this mode: zero-dependency reflection bridge to
+  SPT-Telemetry's `OdtTelemetry.TelemetryBus` (no-op when Telemetry is absent) registering a
+  `tushonka` snapshot and forwarding LogNote/LogInfo/LogOnce markers to `events.jsonl`.
+- **Frametime profiling:** handled by **SPT-Telemetry v3.0.2** (separate install; F10 rolling capture +
+  `telem.exe explain/timeline/waits/probe/gpuprobe/alloc/bench`). TSB's own profiler/event-log writer
+  (`ProfilerRuntime.cs`, `EventLogWriter.cs`, `Models.cs`, `Diag.cs`, `analysis/*.py`, the
+  `-p:Profiling=true` build and `TSB_PROFILING` timers/hooks) was retired.
 - **Version/config:** single source `<VersionPrefix>` in `TushonkaStutterBegone.csproj` (currently 2.5.0;
-  the build generates `PluginVersion.g.cs` for `2.5.0` / `2.5.0-diag` / `2.5.0-dev`). Plugin GUID
+  the build generates `PluginVersion.g.cs` for `2.5.0` / `2.5.0-diag`). Plugin GUID
   `com.crowsandmoonlight.tushonkastutterbegone`; repository/source/license links embedded as
   `AssemblyMetadata` attributes. Release config keys: `General\Enabled`, `General\Prewarm`,
-  `General\DeferredBudgetMs` (clamped 0.2-5.0, default 1.0), `Compatibility\AutoFallback`; diag/dev
-  add `[Diagnostic] SimulateUnknownPatch`, dev adds `[Profiling] Enabled`.
+  `General\DeferredBudgetMs` (clamped 0.2-5.0, default 1.0), `Compatibility\AutoFallback`; the
+  diagnostic build adds `[Diagnostic] SimulateUnknownPatch`.
 - Other properties: `-p:SPTRoot=<path>` (default `C:\SPT`). Pure-logic tests: `tests/TsbLogicTests`;
   CI: `.github/workflows/ci.yml`.
 
@@ -1038,9 +1040,21 @@ side effects run in the Close prefix before the profiler's EnterCall, so they we
   - README streamlined for 2.5.0 (current kept-screen behavior, single kept-screen performance table, compact verification); RESEARCH-NOTES build-modes section updated to release/diag/dev and the 2.5.0 single-version source.
 - Verification: rebuilt release / diag / dev from the cleaned source -> byte-identical SHA256 to the validated/published 2.5.0 builds (`B7FAE55EF64FAAAE5CA280E05EB050F301E48F3FB17E94A473D1F1B60405C7BA` release 145,920 bytes; `BF08898537EA2C18E9230A19A83ECDD7DD69F224CD2412812A90DC8A3742C05F` diag 196,096 bytes; `DE97E2F3FFFF105F898DD578A745B36370210A2BB3F9442CC86B3E2B4B837D96` dev 243,200 bytes); tests 17/17; updated release audit PASS 16/16 (`-ExpectedVersion 2.5.0`); `spt-il2cpp-doctor scan` CLEAN. No runtime behavior change, so the published 2.5.0 release/dev artifacts remain current.
 
+### v2.5.x dev workflow: retire in-mod profiler, profile with SPT-Telemetry
+
+- Decision: frametime-spike profiling moves to SPT-Telemetry v3.0.2 (70-column QPC frame ring, F10 last-60s bundles, `telem explain/timeline/waits/probe/gpuprobe/alloc/bench`, ETW/PresentMon). TSB keeps only its diagnostic build (LogNote/LogInfo/LogOnce, compat report, SimulateUnknownPatch) for correctness debugging.
+- Removed from TSB: `ProfilerRuntime.cs`, `EventLogWriter.cs`, `Models.cs`, `Diag.cs`, `analysis/detail_events.py`, `analysis/summarize_events.py` (and the `analysis/` folder), every `TSB_PROFILING` block/timer/hook (`KcBegin/KcMark/KcEnd`, `CallScope __state` params, layout/corpse/prewarm timing probes, `Profiling\Enabled` config, `SetProfilingActive`/`ProfilingActive`), the `-p:Profiling=true` / `-dev` build mode, and the profiling-only `Diz.Jobs`/`RenderStack` references. `NoteFirstOpenContext` (profiling-only helper) was removed with its call site; `ModRuntime.OnApplicationQuit` (empty profiling shutdown hook) was dropped.
+- Added `TelemetryBridge.cs` (compiled only when `Diagnostic=true`, excluded from release via csproj):
+  - reflection-only resolution of `ODT-Telemetry` / `OdtTelemetry.TelemetryBus` (no compile-time dependency, silent no-op when Telemetry is not installed); `Initialize()` at plugin load and cheap `Tick()` retry from `ModRuntime.Update` until the assembly appears;
+  - `RegisterSnapshot("tushonka", ...)` returns live state: version, frame, enabled/prewarm/hook/keep flags, error count, world alive, `blocked`, per-shim compat active flags + LootRadius bridge, kept-screen/panel/quick/corpse state, prewarm stages, deferral queue/budget, slot/grid/GridView pool sizes; exported as `snapshots/ext_tushonka.json` in F10 captures and readable live via `telem snap tushonka`;
+  - `LogNote`/`LogInfo`/`LogOnce` (TSB_DIAG only) now also call `TelemetryBridge.EmitLog(context, message)` -> `TelemetryBus.EmitEvent("tsb-log", context, {context, message})`, so TSB transitions appear QPC/frame-stamped in `events.jsonl` and `telem timeline`/`explain`/`REPORT.html`. Release builds contain none of this code.
+- Audit updated: `tools/audit-release.ps1` now also rejects `TelemetryBridge`, `BuildTelemetrySnapshot`, `OdtTelemetry`, `ODT-Telemetry`, `TelemetryBus`, `tsb-log` (decompiled and binary scans).
+- Verification (clean source): release build 145,408 bytes SHA256 `4217B4F3C621C6E82F5B62C5AC7E14C1736C56907487E299E18BBA87FD7B13E4`; diagnostic build 200,192 bytes SHA256 `C198725D77D7BE0EAE6660FDCF82BE9D39854E09A654142F0D27C7AA2C8BF3AA`; both 0 warnings/0 errors; tests 17/17; updated release audit PASS 16/16 (`-ExpectedVersion 2.5.0`); `spt-il2cpp-doctor scan` CLEAN. The release hash differs from the published 2.5.0 DLL only by removed profiling metadata (the `[Conditional("TSB_PROFILING")]` attributes, the dead `NoteFirstOpenContext` method/call and the empty `OnApplicationQuit` method); no runtime behavior change. In-game validation with Telemetry installed is pending (Telemetry is installed separately when profiling runs).
+
 ## Useful tools (outside repo, in temp)
 
 - `il2cpp-dump` (Cpp2IL wrapper with `typem:`, `findm:`, `dis:<rva>`, `addr:` helpers) and pre-generated dumps
   under `C:\Users\EasyPete\AppData\Local\Temp\opencode\il2cpp-dump`.
-- `analysis/summarize_events.py`, `analysis/detail_events.py` (repo) and temp log scripts
-  (`check_events.py`, `frame_detail.py`) for JSONL log review.
+- SPT-Telemetry source clone (profiling platform docs: `AGENTS.md`, `docs/EXAMPLES.md`,
+  `docs/MOD_INTEGRATION.md`) under `C:\Users\EasyPete\AppData\Local\Temp\opencode\compat-src\others\SPT-Telemetry`.
+  Profiling uses `telem.exe` + F10 captures; the old TSB event-log analysis scripts were removed.

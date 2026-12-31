@@ -85,9 +85,6 @@ internal static partial class ContainersPoolRuntime
                 if (_layoutPrewarmNames == null || _layoutPrewarmCursor >= _layoutPrewarmNames.Count)
                 {
                     _gridPrewarmPending = false;
-#if TSB_PROFILING
-                    LogInfo($"prewarm: grid layouts complete, {_gridPrewarmCreated} player + {_layoutPrewarmCreated} template ContainedGridsView(s) built ({_layoutPrewarmTotalMs:F0} ms total, max {_layoutPrewarmMaxMs:F1} ms)");
-#endif
                     return;
                 }
                 // Do not stack prewarm instantiations on top of deferred view work or an imminent open.
@@ -220,10 +217,6 @@ internal static partial class ContainersPoolRuntime
             _layoutPrewarmNames = names;
             _layoutPrewarmCursor = 0;
             _layoutPrewarmCreated = 0;
-#if TSB_PROFILING
-            _layoutPrewarmTotalMs = 0;
-            _layoutPrewarmMaxMs = 0;
-#endif
             LogInfo($"prewarm: {names.Count} rig/backpack layout(s) queued for template prewarm");
             return true;
         }
@@ -236,9 +229,6 @@ internal static partial class ContainersPoolRuntime
 
     private static void PrewarmLayoutByName(string layoutName)
     {
-#if TSB_PROFILING
-        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-#endif
         try
         {
             string key = "L:" + layoutName;
@@ -252,12 +242,6 @@ internal static partial class ContainersPoolRuntime
             {
                 GridKeys[view.Pointer] = key;
                 _layoutPrewarmCreated++;
-#if TSB_PROFILING
-                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                _layoutPrewarmTotalMs += ms;
-                if (ms > _layoutPrewarmMaxMs) _layoutPrewarmMaxMs = ms;
-                LogNote("timing", $"prewarm: layout {layoutName} instantiated in {ms:F1}ms");
-#endif
             }
             else
             {
@@ -327,9 +311,6 @@ internal static partial class ContainersPoolRuntime
                     }
                 }
                 if (found == null) { _screenWarmState = 2; return; }
-#if TSB_PROFILING
-                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-#endif
                 var tr = found.transform;
                 _screenWarmHome = tr.localPosition;
                 tr.localPosition = _screenWarmHome + new Vector3(100000f, 0f, 0f);
@@ -342,10 +323,6 @@ internal static partial class ContainersPoolRuntime
                 // Resolve+cache the screen CanvasGroup now: the first close's GetComponent<CanvasGroup>()
                 // costs ~2 ms on the close frame.
                 try { GetScreenCanvasGroup(found); } catch { }
-#if TSB_PROFILING
-                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                LogNote("timing", $"prewarm: InventoryScreen off-canvas activation in {ms:F1}ms");
-#endif
                 return;
             }
             if (_screenWarmState == 1)
@@ -441,16 +418,9 @@ internal static partial class ContainersPoolRuntime
                 }
                 return;
             }
-#if TSB_PROFILING
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-#endif
             w.Show(quests, MainQuestUnreadWarning.EUnreadWarningType.All, null!, "0");
             _prebuiltQuestWarningKey = w.Pointer;
             _prebuildWarningState = 1;
-#if TSB_PROFILING
-            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            LogNote("timing", $"prebuild: MainQuestUnreadWarning.Show in {ms:F1}ms");
-#endif
         }
         catch (Exception ex)
         {
@@ -567,14 +537,7 @@ internal static partial class ContainersPoolRuntime
             {
                 if (!ip.gameObject.activeSelf)
                 {
-#if TSB_PROFILING
-                    long ta = System.Diagnostics.Stopwatch.GetTimestamp();
-#endif
                     ip.gameObject.SetActive(true);
-#if TSB_PROFILING
-                    double ams = (System.Diagnostics.Stopwatch.GetTimestamp() - ta) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                    LogNote("timing", $"prebuild: ItemsPanel root activated off-canvas in {ams:F1}ms");
-#endif
                 }
             }
             catch (Exception ex) { LogError("prebuild-activate", ex); }
@@ -582,35 +545,17 @@ internal static partial class ContainersPoolRuntime
             // PlayerInventoryController.SetNextProcessLocked (~0.6 ms cold; setting false is a no-op).
             try
             {
-#if TSB_PROFILING
-                long tw = System.Diagnostics.Stopwatch.GetTimestamp();
-#endif
                 CameraManager.Instance?.Blur(false, 0.5f);
-#if TSB_PROFILING
-                double wms = (System.Diagnostics.Stopwatch.GetTimestamp() - tw) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                LogNote("timing", $"prewarm: CameraManager.Blur(false) in {wms:F1}ms");
-#endif
             }
             catch (Exception ex) { LogError("prebuild-blur-warm", ex); }
             try
             {
                 if (invCtrl is EFT.Player.PlayerInventoryController pic)
                 {
-#if TSB_PROFILING
-                    long tw = System.Diagnostics.Stopwatch.GetTimestamp();
-#endif
                     pic.SetNextProcessLocked(false);
-#if TSB_PROFILING
-                    double wms = (System.Diagnostics.Stopwatch.GetTimestamp() - tw) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                    LogNote("timing", $"prewarm: SetNextProcessLocked warm in {wms:F1}ms");
-#endif
                 }
             }
             catch (Exception ex) { LogError("prebuild-lock-warm", ex); }
-#if TSB_PROFILING
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            _playerPrebuildStartTicks = t0;
-#endif
             Il2CppSystem.Threading.Tasks.Task? task = null;
             try
             {
@@ -625,14 +570,8 @@ internal static partial class ContainersPoolRuntime
                 _playerPrebuildPanelsReady = false;
                 return;
             }
-#if TSB_PROFILING
-            _playerPrebuildFirstFrameMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-#endif
             bool completed = task == null;
             try { completed = task == null || task.IsCompleted; } catch { completed = true; }
-#if TSB_PROFILING
-            LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment started (sync {_playerPrebuildFirstFrameMs:F1}ms, completed={completed})");
-#endif
             if (completed) FinishPlayerPrebuild();
         }
         catch (Exception ex)
@@ -658,17 +597,11 @@ internal static partial class ContainersPoolRuntime
         _prebuildActive = false;
         var task = _playerPrebuildTask;
         bool faulted = false;
-#if TSB_PROFILING
-        string faultMsg = string.Empty;
-#endif
         try
         {
             if (task != null && task.IsFaulted)
             {
                 faulted = true;
-#if TSB_PROFILING
-                try { faultMsg = task.Exception?.InnerException?.Message ?? task.Exception?.Message ?? string.Empty; } catch { }
-#endif
             }
         }
         catch { }
@@ -676,12 +609,6 @@ internal static partial class ContainersPoolRuntime
         {
             _playerPrebuildState = 4;
             _playerPrebuildPanelsReady = false;
-#if TSB_PROFILING
-            double faultMs = _playerPrebuildStartTicks != 0
-                ? (System.Diagnostics.Stopwatch.GetTimestamp() - _playerPrebuildStartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
-                : 0;
-            LogOnce("prebuild-fault", $"prebuild: UpdateEquipment faulted after {faultMs:F0}ms: {faultMsg}");
-#endif
             return;
         }
         bool eqOpen = false, contOpen = false;
@@ -703,23 +630,6 @@ internal static partial class ContainersPoolRuntime
                 _quickShown = true;
                 _quickKept = false;
             }
-        }
-        catch { }
-#if TSB_PROFILING
-        double ms = _playerPrebuildStartTicks != 0
-            ? (System.Diagnostics.Stopwatch.GetTimestamp() - _playerPrebuildStartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
-            : 0;
-        LogNote("timing", $"prebuild: player ItemsPanel.UpdateEquipment finished in {ms:F0}ms (sync {_playerPrebuildFirstFrameMs:F1}ms; equipment={eqOpen} containers={contOpen} quick={_quickShown}; deferred={DeferredItemViews.Count}/{DeferredSlotIcons.Count})");
-#endif
-    }
-
-    [System.Diagnostics.Conditional("TSB_PROFILING")]
-    internal static void NoteFirstOpenContext(ItemContext? itemContext)
-    {
-        if (_worldEnding || !_enabled || itemContext == null || itemContext.Pointer == IntPtr.Zero) return;
-        try
-        {
-            LogOnce("first-open-ctx", $"prebuild: first open context {itemContext.GetType().Name} viewType={(int)itemContext.ViewType} (prebuild used Inventory={(int)EItemViewType.Inventory}, panelsReady={_playerPrebuildPanelsReady}, state={_playerPrebuildState})");
         }
         catch { }
     }
@@ -797,9 +707,6 @@ internal static partial class ContainersPoolRuntime
             if (!hidden) return;
             if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) { _corpsePrewarmNextFrame = frame + 1; return; }
 
-#if TSB_PROFILING
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-#endif
             int step = _corpsePrewarmStep;
             switch (step)
             {
@@ -867,9 +774,6 @@ internal static partial class ContainersPoolRuntime
                 case 4:
                     try { p.UI?.AddDisposable(new Action(() => { })); }
                     catch (Exception ex) { LogError("corpse-warm-adddisp", ex); }
-#if TSB_PROFILING
-                    LogNote("timing", $"prewarm: corpse step {step} in {(System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F1}ms");
-#endif
                     _corpsePrewarmPending = false;
                     _corpsePrewarmStep = 0;
                     LogInfo("prewarm: corpse EquipmentTab clone built ahead of first corpse open");
@@ -879,10 +783,6 @@ internal static partial class ContainersPoolRuntime
                     _corpsePrewarmStep = 0;
                     return;
             }
-#if TSB_PROFILING
-            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            LogNote("timing", $"prewarm: corpse step {step} in {ms:F1}ms");
-#endif
             _corpsePrewarmStep++;
             _corpsePrewarmNextFrame = frame + 2;
         }

@@ -30,7 +30,7 @@ Edit `BepInEx\config\com.crowsandmoonlight.tushonkastutterbegone.cfg` (or use Be
 | `General\DeferredBudgetMs` | `1.0` | Per-frame budget (0.2-5.0 ms) for creating deferred item views and slot icons on quiet frames. Lower = smoother, slower fill-in; higher = faster fill-in. |
 | `Compatibility\AutoFallback` | `true` | Fold affected optimizations back to vanilla when an unknown mod Harmony-patches the same inventory UI code paths. `false` disables the auto-fallback. |
 
-The diagnostic/profiling build adds `Profiling\Enabled` and `[Diagnostic] SimulateUnknownPatch`; these are not present in release builds.
+The diagnostic build adds `[Diagnostic] SimulateUnknownPatch`; this is not present in release builds.
 
 ## What it does
 
@@ -121,27 +121,23 @@ Remaining costs are mostly EFT-internal: rebuilding corpse/loot grid wrappers, c
 - **Release build:** 0 warnings/errors; `tools/audit-release.ps1` PASS (16 checks: 16 release types, 2 bounded log calls, 4 config binds, no profiler/diagnostic code or strings in decompiled text or raw binary, version 2.5.0); `spt-il2cpp-doctor scan` CLEAN; pure-logic tests 17/17 passed (`tests/TsbLogicTests`, also run by `.github/workflows/ci.yml`).
 - **v2.5.0 artifacts:** release DLL 145,920 bytes, SHA-256 `B7FAE55EF64FAAAE5CA280E05EB050F301E48F3FB17E94A473D1F1B60405C7BA`; dev DLL 243,200 bytes, SHA-256 `DE97E2F3FFFF105F898DD578A745B36370210A2BB3F9442CC86B3E2B4B837D96`. Release/dev ZIP sizes and SHA-256 hashes are listed in the GitHub release notes and `docs/RESEARCH-NOTES.md`.
 
-## Diagnostic and profiling builds
+## Diagnostic build and profiling with SPT-Telemetry
 
-Release builds contain **only the fixes**: the profiler, diagnostic timers, event log writer, diagnostic hooks and debug logging are excluded at compile time.
+Release builds contain **only the fixes**: no logging, no diagnostics, no Telemetry bridge and no file output.
 
-- **Profiling build** (`-p:Profiling=true`, published as the `2.5.0-dev` pre-release): adds `Profiling\Enabled` (default `true`), which writes a JSONL event log to `C:\SPT\Tushonka-Stutter-Begone\events-<timestamp>.jsonl` plus diagnostic timers in `LogOutput.log`. Set it to `false` to run without profiling overhead.
-- **Diagnostic build** (`-p:Diagnostic=true`, `2.5.0-diag`): lighter logging-only build; keeps TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`prewarm:`/`compat:`/`hud:`/`hooks:` lines in `LogOutput.log`, with no event log and no profiling key.
-- Both log the loaded plugin list, every shared TSB target and sensitive neighbor method with patch counts, resolved plugin and `known`/`UNKNOWN` classification, a conflict summary, owner-folded feature names and incremental auto-fallback lines. Both expose `[Diagnostic] SimulateUnknownPatch` (semicolon-separated `Type.Method` names, e.g. `ComplexStashPanel.Show;GridView.CanDrag`) to attach a fake unknown Harmony owner to TSB targets or sensitive-class neighbor methods for testing the fold matrix. 2.5.0 also logs the LootRadius kept-screen bridge activity (`lootradius: nearby panel closed on kept screen close` / `rebuilt on fast-show`) and pool reuse lines.
-
-See the [v2.5.0-dev release](https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone/releases/tag/v2.5.0-dev) for reporting instructions. `analysis/summarize_events.py` and `analysis/detail_events.py` read the event logs.
+- **Diagnostic build** (`-p:Diagnostic=true`, `2.5.0-diag`): logging/diagnostics only. It keeps TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`prewarm:`/`compat:`/`hud:`/`hooks:` lines in `LogOutput.log`, logs the loaded plugin list, every shared TSB target and sensitive neighbor method with resolved plugin and `known`/`UNKNOWN` classification, a conflict summary, owner-folded feature names and incremental auto-fallback lines, and exposes `[Diagnostic] SimulateUnknownPatch` (semicolon-separated `Type.Method` names, e.g. `ComplexStashPanel.Show;GridView.CanDrag`; accepts TSB targets and sensitive-class neighbor methods). 2.5.0 also logs the LootRadius kept-screen bridge activity (`lootradius: nearby panel closed on kept screen close` / `rebuilt on fast-show`) and pool reuse lines.
+  - **Optional SPT-Telemetry bridge** (zero compile-time dependency, diagnostic build only): if SPT-Telemetry (`ODT-Telemetry` v3.0+) is installed, TSB registers a live `tushonka` snapshot (feature gates, compat state, kept UI, prewarm progress, deferral queues, pool sizes; bundled into F10 captures as `snapshots/ext_tushonka.json`) and forwards its diagnostic log markers to Telemetry's QPC/frame-stamped `events.jsonl` (visible in `telem timeline` / `explain` / `REPORT.html`). Without Telemetry the bridge is a silent no-op; release builds contain none of it.
+- **Frametime-spike profiling** uses **SPT-Telemetry v3.0.2** (install/uninstall as needed) instead of an in-mod profiler: reproduce the spike, press `F10`, then use `telem.exe explain latest --top 5`, `telem timeline latest --window <frames>`, `telem waits latest --tid main --frame <n>` (with WPR/PresentMon captures), `telem probe --file ?` for method-level timing/callers (TSB or EFT methods), `telem bench` for A/B sweeps (can toggle `General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs`), and `telem gpuprobe`/`alloc`/`snap harmony|memory|leaks|errors|hangs`. TSB no longer ships its own profiler or event-log writer; the `2.5.0-dev` prerelease was the last build of that retired profiler.
 
 ## Build from source
 
-Requirements: .NET SDK 10 and SPT 5.0.1 at `C:\SPT` (override with `-p:SPTRoot=<path>`). Version is set once in `TushonkaStutterBegone/TushonkaStutterBegone.csproj` (`<VersionPrefix>`); the build generates `Plugin.PluginVersion` from it for release / `-diag` / `-dev`.
+Requirements: .NET SDK 10 and SPT 5.0.1 at `C:\SPT` (override with `-p:SPTRoot=<path>`). Version is set once in `TushonkaStutterBegone/TushonkaStutterBegone.csproj` (`<VersionPrefix>`); the build generates `Plugin.PluginVersion` from it for release / `-diag`.
 
 ```powershell
 # Release build (fixes only)
 dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -o .\build-release
 # Diagnostic build (log only)
 dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Diagnostic=true -o .\build-diag
-# Profiling build (event profiler + Diag timers)
-dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build-dev
 # Audit the release DLL (requires ilspycmd; fails on any profiler/diagnostic leak)
 powershell -File .\tools\audit-release.ps1 -Dll .\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.5.0
 # Pure-logic compatibility/fold-policy tests (no SPT files needed; also run by CI)
@@ -155,12 +151,11 @@ Deploy only `TushonkaStutterBegone.dll` (to `C:\SPT\BepInEx\plugins\Tushonka-Stu
 - `TushonkaStutterBegone/` - plugin source:
   - `ContainersPoolRuntime.cs` (shared state, feature gates, raid lifecycle/reset, errors, logging) and feature modules `ContainersPoolRuntime.Prewarm.cs`, `.Teardown.cs`, `.Panels.cs`, `.ScreenKeep.cs`, `.PrepareRepair.cs`, `.Containers.cs`, `.Corpse.cs`, `.EquipmentTab.cs`, `.Pools.cs`, `.Deferral.cs` (partial class).
   - `FeatureModel.cs` (`TsbFeature` + pure `FoldPolicy`), `CompatGuard.cs`, `CompatRegistry.cs`, `HookRegistry.cs` (declarative hook table), `UIFixesCompat.cs`, `DynamicMapsCompat.cs`, `HealthyInventoryCompat.cs`, `LiveGearPreviewCompat.cs`, `KeycardPouchCompat.cs`, `LootRadiusCompat.cs`, `HudKeepAlive.cs`, `Patches.cs`, `Plugin.cs`.
-  - Development-only (excluded from release builds): `Diag.cs`, `ProfilerRuntime.cs`, `Models.cs`, `EventLogWriter.cs`.
+  - Diagnostic-build-only (excluded from release builds): `TelemetryBridge.cs` (optional zero-dependency SPT-Telemetry bridge: `tushonka` snapshot + diagnostic-log event forwarding).
 - `tests/TsbLogicTests/` - zero-dependency pure-logic tests for feature masks and `FoldPolicy` (compiles `FeatureModel.cs` directly).
 - `.github/workflows/ci.yml` - CI running the logic tests on push/PR (the mod build itself needs SPT interop DLLs and runs locally).
 - `tools/audit-release.ps1` - release artifact audit (types, log calls, file output, config binds, version, diagnostic phrases, binary scan).
 - `docs/RESEARCH-NOTES.md` - technical findings, native/IL2CPP notes, experiments, measurements and per-version validation records.
-- `analysis/` - Python helpers for reading the development event logs.
 - `README.md`, `LICENSE`, `.gitignore`.
 
 ## Contributors

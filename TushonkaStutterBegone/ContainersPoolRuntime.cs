@@ -189,10 +189,6 @@ internal static partial class ContainersPoolRuntime
     private static int _layoutPrewarmCursor;
     private static int _layoutPrewarmCreated;
     private static int _layoutPrewarmRetries;
-#if TSB_PROFILING
-    private static double _layoutPrewarmTotalMs;
-    private static double _layoutPrewarmMaxMs;
-#endif
 
     // Raid keep-alive state (player's own inventory only).
     private static IntPtr _playerInventoryControllerKey;
@@ -299,10 +295,6 @@ internal static partial class ContainersPoolRuntime
     // happen during deploy. The existing keep-alive hooks then skip those Shows on the real first open.
     private static int _playerPrebuildState; // 0 not started, 2 in-flight, 3 done, 4 skipped/failed
     private static int _playerPrebuildRetries;
-#if TSB_PROFILING
-    private static long _playerPrebuildStartTicks;
-    private static double _playerPrebuildFirstFrameMs;
-#endif
     private static Il2CppSystem.Threading.Tasks.Task? _playerPrebuildTask;
     private static EmptyItemContext? _playerPrebuildContext;
     private static InsuranceCompany? _playerPrebuildInsurance;
@@ -1067,10 +1059,6 @@ internal static partial class ContainersPoolRuntime
         _screenWarmGoKey = IntPtr.Zero;
         _playerPrebuildState = 0;
         _playerPrebuildRetries = 0;
-#if TSB_PROFILING
-        _playerPrebuildStartTicks = 0;
-        _playerPrebuildFirstFrameMs = 0;
-#endif
         _playerPrebuildTask = null;
         _playerPrebuildContext = null;
         _playerPrebuildInsurance = null;
@@ -1096,10 +1084,6 @@ internal static partial class ContainersPoolRuntime
         _layoutPrewarmCursor = 0;
         _layoutPrewarmCreated = 0;
         _layoutPrewarmRetries = 0;
-#if TSB_PROFILING
-        _layoutPrewarmTotalMs = 0;
-        _layoutPrewarmMaxMs = 0;
-#endif
     }
 
     /// <summary>Updates whether the ItemsPanel is currently showing its Gear tab.</summary>
@@ -1175,10 +1159,6 @@ internal static partial class ContainersPoolRuntime
         _layoutPrewarmCursor = 0;
         _layoutPrewarmCreated = 0;
         _layoutPrewarmRetries = 0;
-#if TSB_PROFILING
-        _layoutPrewarmTotalMs = 0;
-        _layoutPrewarmMaxMs = 0;
-#endif
         _corpsePrewarmPending = FeatureAllowed(TsbFeature.KeepCorpse);
         _corpsePrewarmNextFrame = Time.frameCount + PrewarmDelayFrames + 30;
         _corpsePrewarmStep = 0;
@@ -1290,90 +1270,48 @@ internal static partial class ContainersPoolRuntime
             _keepSuspended = true;
             if (!_worldEnding) _suspendResetPending = true;
         }
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
         LogOnce("err-" + feature, $"{feature} failed: {ex.GetType().Name}: {ex.Message}");
 #endif
     }
 
-    [System.Diagnostics.Conditional("TSB_PROFILING")]
     [System.Diagnostics.Conditional("TSB_DIAG")]
     internal static void LogError(string context, Exception ex)
     {
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
         LogOnce("err-" + context, $"{context} failed: {ex.GetType().Name}: {ex.Message}");
 #endif
     }
 
-#if TSB_PROFILING
-    private static long _kcStart;
-    private static long _kcStepStart;
 
-    private static void KcBegin()
-    {
-        _kcStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        _kcStepStart = _kcStart;
-    }
 
-    private static void KcMark(string step)
-    {
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        double ms = (now - _kcStepStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        _kcStepStart = now;
-        if (ms >= 0.15) LogNote("timing", $"keep-close: {step} in {ms:F2}ms f={Time.frameCount}");
-    }
-
-    private static void KcEnd()
-    {
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        double ms = (now - _kcStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        if (ms >= 0.25) LogNote("timing", $"keep-close: total in {ms:F2}ms f={Time.frameCount}");
-    }
-#endif
-
-#if TSB_PROFILING
-    private static bool _profilingActive;
-
-    internal static void SetProfilingActive(bool active)
-    {
-        _profilingActive = active;
-    }
-
-    internal static bool ProfilingActive => _profilingActive;
-#endif
-
-    [System.Diagnostics.Conditional("TSB_PROFILING")]
     [System.Diagnostics.Conditional("TSB_DIAG")]
     internal static void LogNote(string context, string message)
     {
-#if TSB_PROFILING || TSB_DIAG
-#if TSB_PROFILING
-        if (!_profilingActive) return;
-#endif
+#if TSB_DIAG
         _log?.LogInfo($"[Tushonka-Stutter-Begone] {context}: {message}");
+        TelemetryBridge.EmitLog(context, message);
 #endif
     }
 
-    [System.Diagnostics.Conditional("TSB_PROFILING")]
     [System.Diagnostics.Conditional("TSB_DIAG")]
     internal static void LogInfo(string message)
     {
-#if TSB_PROFILING || TSB_DIAG
-#if TSB_PROFILING
-        if (!_profilingActive) return;
-#endif
+#if TSB_DIAG
         _log?.LogInfo($"[Tushonka-Stutter-Begone] {message}");
+        TelemetryBridge.EmitLog("info", message);
 #endif
     }
 
-    [System.Diagnostics.Conditional("TSB_PROFILING")]
     [System.Diagnostics.Conditional("TSB_DIAG")]
     internal static void LogOnce(string key, string message)
     {
-#if TSB_PROFILING || TSB_DIAG
-#if TSB_PROFILING
-        if (!_profilingActive) return;
-#endif
-        if (Logged.Add(key)) _log?.LogWarning($"[Tushonka-Stutter-Begone] {message}");
+#if TSB_DIAG
+        if (Logged.Add(key))
+        {
+            _log?.LogWarning($"[Tushonka-Stutter-Begone] {message}");
+            TelemetryBridge.EmitLog("once", message);
+        }
 #endif
     }
 }

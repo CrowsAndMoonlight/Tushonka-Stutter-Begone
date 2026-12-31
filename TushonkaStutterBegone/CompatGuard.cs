@@ -56,11 +56,11 @@ internal static class CompatGuard
     private static readonly List<MethodBase> Targets = new();
     private static readonly HashSet<MethodBase> TargetSet = new();
     private static readonly HashSet<(MethodBase Method, string Owner)> SeenTriggers = new();
-#if !TSB_PROFILING && !TSB_DIAG
+#if !TSB_DIAG
     private static int _releaseLinesLogged;
     private static bool _releaseCapLogged;
 #endif
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
     private static bool _diagReportLogged;
     private static Harmony? _simulationHarmony;
 #endif
@@ -79,11 +79,11 @@ internal static class CompatGuard
         SeenTriggers.Clear();
         PluginByAssembly.Clear();
         _pluginsMapped = false;
-#if !TSB_PROFILING && !TSB_DIAG
+#if !TSB_DIAG
         _releaseLinesLogged = 0;
         _releaseCapLogged = false;
 #endif
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
         _diagReportLogged = false;
         _simulationHarmony = null;
 #endif
@@ -112,7 +112,7 @@ internal static class CompatGuard
     /// <summary>Called once per frame from ContainersPoolRuntime.Tick after the compat shims were applied.</summary>
     internal static void Tick()
     {
-#if !TSB_PROFILING && !TSB_DIAG
+#if !TSB_DIAG
         if (!_initialized || !_autoFallback) return;
 #else
         if (!_initialized) return;
@@ -141,7 +141,7 @@ internal static class CompatGuard
         _scannedOnce = true;
         try
         {
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
             bool firstDiagReport = !_diagReportLogged;
             if (!_autoFallback)
             {
@@ -150,7 +150,7 @@ internal static class CompatGuard
                 return;
             }
 #endif
-#if !TSB_PROFILING && !TSB_DIAG
+#if !TSB_DIAG
             if (!_autoFallback) return;
 #endif
             TsbFeature found = TsbFeature.None;
@@ -184,7 +184,7 @@ internal static class CompatGuard
             if (added != TsbFeature.None)
             {
                 _blocked |= added;
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
                 if (firstDiagReport) LogDiagReportOnce();
                 else LogDiagTriggers(fresh);
                 ContainersPoolRuntime.OnCompatFallback(added);
@@ -195,7 +195,7 @@ internal static class CompatGuard
             }
             else
             {
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
                 if (firstDiagReport) LogDiagReportOnce();
                 else if (fresh.Count > 0) LogDiagTriggers(fresh);
 #else
@@ -378,7 +378,7 @@ internal static class CompatGuard
 
     // ---- Release logging (silent unless an unknown owner folds something; bounded, deduplicated) ----
 
-#if !TSB_PROFILING && !TSB_DIAG
+#if !TSB_DIAG
     private static void LogReleaseTriggers(List<Trigger> fresh)
     {
         try
@@ -414,9 +414,9 @@ internal static class CompatGuard
 #endif
 
 
-    // ---- Diagnostic logging / simulation (diag + profiling builds only) ----
+    // ---- Diagnostic logging / simulation (diagnostic builds only) ----
 
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
     internal static void InitDiagnosticSimulation(string? spec)
     {
         if (string.IsNullOrWhiteSpace(spec)) return;
@@ -698,11 +698,10 @@ internal static class CompatGuard
     }
 #endif
 
-    [System.Diagnostics.Conditional("TSB_PROFILING")]
     [System.Diagnostics.Conditional("TSB_DIAG")]
     private static void LogCompatNote(string context, string message)
     {
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
         ContainersPoolRuntime.LogNote(context, message);
 #endif
     }

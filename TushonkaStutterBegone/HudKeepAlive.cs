@@ -74,12 +74,11 @@ internal static class HudKeepAliveRuntime
         }
     }
 
-    /// <summary>Diagnostic (dev/diag builds only): log HUD keep-alive state at transition points.</summary>
-    [System.Diagnostics.Conditional("TSB_PROFILING")]
+    /// <summary>Diagnostic (TSB_DIAG builds only): log HUD keep-alive state at transition points.</summary>
     [System.Diagnostics.Conditional("TSB_DIAG")]
     internal static void LogState(string context, UIScreen? screen = null)
     {
-#if TSB_PROFILING || TSB_DIAG
+#if TSB_DIAG
         try
         {
             var refScreen = _hudRef;

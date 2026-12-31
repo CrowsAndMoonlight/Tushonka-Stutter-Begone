@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Decompiles the DLL with ilspycmd and fails (exit code 1) if the build contains profiler or
-    diagnostic types, diagnostic hooks, event-log/file output, unexpected log calls, extra config
-    binds, or diagnostic strings. Also scans the raw binary (UTF-8 and UTF-16LE).
+    diagnostic types, diagnostic hooks, Telemetry bridge code, event-log/file output, unexpected log
+    calls, extra config binds, or diagnostic strings. Also scans the raw binary (UTF-8 and UTF-16LE).
 
     Release logging allowed: the single loaded LogInfo line plus the bounded compatibility-fallback
     LogWarning call in CompatGuard (silent unless an unknown Harmony owner triggers a fold).
@@ -93,6 +93,7 @@ try {
     Check ($missingTypes.Count -eq 0) "types: all expected types present" ($(if ($missingTypes.Count) { "missing: " + ($missingTypes -join ", ") } else { "$($allowed.Count) types" }))
 
     $forbiddenTypes = @('ProfilerRuntime', 'EventLogWriter', 'class Diag', 'ProfileStatus',
+                        'TelemetryBridge', 'BuildTelemetrySnapshot', 'OdtTelemetry', 'ODT-Telemetry', 'TelemetryBus', 'tsb-log',
                         'HideoutShootingRangeStatusPostfix', 'OnShootingRangeStatus',
                         'LogDiagReportOnce', 'LogLoadedPlugins', 'InitDiagnosticSimulation', 'SimulatedOwnerPrefix',
                         'LogDiagTriggers', 'DescribeForeignPatches', 'SimulateUnknownPatch', 'tsb.diag.simulation')
@@ -136,6 +137,7 @@ try {
     # 5. Diagnostic phrase scan (decompiled text)
     $phrases = @('world ending', 'raid UI reset', 'corpse UI reset', 'stale corpse', 'defer:', 'keep-alive:',
                  'prewarm:', 'prebuild:', 'compat:', 'lootradius: ', 'nearby panel rebuilt', 'nearby panel closed',
+                 'tsb-log', 'TelemetryBridge', 'ODT-Telemetry',
                  'timing:', 'events-', 'show enter', 'hide enter',
                  'non-raid controller', 'frame_stutter', 'jsonl',
                  'harmony shared target', 'harmony conflict report', 'keep-alive hook set',
@@ -155,7 +157,7 @@ try {
     $binaryPhrases = New-Object 'System.Collections.Generic.List[string]'
     foreach ($p in @('Event log', 'events-', 'jsonl', 'Profiling', 'Profiler', 'ProfilerRuntime', 'EventLogWriter',
                      'frame_stutter', 'profile_status', 'timing:', 'keep-alive:', 'prebuild:', 'compat:',
-                     'lootradius: ', 'nearby panel rebuilt', 'nearby panel closed',
+                     'lootradius: ', 'nearby panel rebuilt', 'nearby panel closed', 'tsb-log', 'TelemetryBridge', 'ODT-Telemetry',
                      'world ending', 'raid UI reset', 'corpse UI reset', 'defer:', 'stale corpse', 'show enter',
                      'hide enter', 'non-raid controller', 'OnShootingRangeStatus', 'harmony conflict report',
                      'harmony shared target', 'keep-alive hook set', 'state sweep', '[Tushonka-Stutter-Begone]',

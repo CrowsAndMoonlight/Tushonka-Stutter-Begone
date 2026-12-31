@@ -227,22 +227,29 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.LogError("containers-instantiate-post", ex); }
     }
 
-    internal static bool ContainersShowPrefix(ContainersPanel __instance, ItemContext parentContext, InventoryEquipment equipment, InventoryController inventoryController, SkillManager skills, InsuranceCompany insurance, bool inRaid)
+    internal static bool ContainersShowPrefix(ContainersPanel __instance, ItemContext parentContext, InventoryEquipment equipment, InventoryController inventoryController, SkillManager skills, InsuranceCompany insurance, bool inRaid, out bool __state)
     {
+        __state = false;
         try
         {
             if (inRaid && ContainersPoolRuntime.TrySkipPlayerContainersShow(__instance, parentContext, equipment, inventoryController, skills, insurance))
+            {
+                __state = true; // skipped by TSB's own keep-alive prefix
                 return false;
+            }
             if (inRaid) ContainersPoolRuntime.OnContainersShowEnter();
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("containers-show", ex); }
         return true;
     }
 
-    internal static void ContainersShowPostfix(ContainersPanel __instance)
+    internal static void ContainersShowPostfix(ContainersPanel __instance, bool __runOriginal, bool __state)
     {
         try { ContainersPoolRuntime.ExitContainersShowDefer(); }
         catch (Exception ex) { ContainersPoolRuntime.LogError("containers-show-defer", ex); }
+        // Foreign prefix skipped the original Show: exit our defer scope above, but don't run the
+        // pockets layout fix on views that were never shown. TSB's own skip (__state) keeps prior behavior.
+        if (!__runOriginal && !__state) return;
         try { ContainersPoolRuntime.FixPocketsAfterShow(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.LogError("containers-show-postfix", ex); }
     }
@@ -259,22 +266,27 @@ internal static class Patches
         return true;
     }
 
-    internal static bool EquipmentTabShowPrefix(EquipmentTab __instance, ItemContext equipmentContext, InventoryEquipment equipment, InventoryController inventoryController, SkillManager skills, InsuranceCompany insurance, bool inRaid)
+    internal static bool EquipmentTabShowPrefix(EquipmentTab __instance, ItemContext equipmentContext, InventoryEquipment equipment, InventoryController inventoryController, SkillManager skills, InsuranceCompany insurance, bool inRaid, out bool __state)
     {
+        __state = false;
         try
         {
             if (inRaid && ContainersPoolRuntime.TrySkipPlayerEquipmentShow(__instance, equipmentContext, equipment, inventoryController, skills, insurance))
+            {
+                __state = true; // skipped by TSB's own keep-alive prefix
                 return false;
+            }
             if (inRaid) ContainersPoolRuntime.OnEquipmentShowEnter();
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("equipment-show", ex); }
         return true;
     }
 
-    internal static void EquipmentTabShowPostfix(EquipmentTab __instance)
+    internal static void EquipmentTabShowPostfix(EquipmentTab __instance, bool __runOriginal, bool __state)
     {
         try { ContainersPoolRuntime.ExitEquipmentShowDefer(); }
         catch (Exception ex) { ContainersPoolRuntime.LogError("equipment-show-defer", ex); }
+        if (!__runOriginal && !__state) return; // foreign prefix skipped Show
         try { ContainersPoolRuntime.OnEquipmentShowFinished(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.LogError("equipment-show-postfix", ex); }
     }
@@ -334,18 +346,25 @@ internal static class Patches
         return true;
     }
 
-    internal static bool ComplexStashShowPrefix(ComplexStashPanel __instance, InventoryController inventoryController, ItemContext equipmentContext, InventoryEquipment equipment, SkillManager skills, InsuranceCompany insurance, ItemUiContext itemUiContext)
+    internal static bool ComplexStashShowPrefix(ComplexStashPanel __instance, InventoryController inventoryController, ItemContext equipmentContext, InventoryEquipment equipment, SkillManager skills, InsuranceCompany insurance, ItemUiContext itemUiContext, out bool __state)
     {
+        __state = false;
         try
         {
             ContainersPoolRuntime.OnComplexStashShowEnter(__instance);
-            return !ContainersPoolRuntime.TryFastComplexStashShow(__instance, inventoryController, equipmentContext, equipment, skills, insurance, itemUiContext);
+            if (ContainersPoolRuntime.TryFastComplexStashShow(__instance, inventoryController, equipmentContext, equipment, skills, insurance, itemUiContext))
+            {
+                __state = true; // skipped by TSB's own keep-alive prefix
+                return false;
+            }
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("complex-show", ex); return true; }
+        return true;
     }
 
-    internal static void ComplexStashShowPostfix(ComplexStashPanel __instance)
+    internal static void ComplexStashShowPostfix(ComplexStashPanel __instance, bool __runOriginal, bool __state)
     {
+        if (!__runOriginal && !__state) return; // foreign prefix skipped Show
         try { ContainersPoolRuntime.OnComplexStashShowFinished(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.ComplexShowPost, ex); }
     }
@@ -453,21 +472,27 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.LogError("slot-close-prefix", ex); }
     }
 
-    internal static bool SimpleStashShowPrefix(SimpleStashPanel __instance, CompoundItem item)
+    internal static bool SimpleStashShowPrefix(SimpleStashPanel __instance, CompoundItem item, out bool __state)
     {
+        __state = false;
         try
         {
-            if (ContainersPoolRuntime.TrySkipSimpleStashShow(__instance, item)) return false;
+            if (ContainersPoolRuntime.TrySkipSimpleStashShow(__instance, item))
+            {
+                __state = true; // skipped by TSB's own keep-alive prefix
+                return false;
+            }
             ContainersPoolRuntime.OnSimpleStashShowEnter();
             return true;
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("simple-show", ex); return true; }
     }
 
-    internal static void SimpleStashShowPostfix(SimpleStashPanel __instance, CompoundItem item)
+    internal static void SimpleStashShowPostfix(SimpleStashPanel __instance, CompoundItem item, bool __runOriginal, bool __state)
     {
         try { ContainersPoolRuntime.ExitSimpleStashShowDefer(); }
         catch (Exception ex) { ContainersPoolRuntime.LogError("simple-show-defer", ex); }
+        if (!__runOriginal && !__state) return; // foreign prefix skipped Show
         try { ContainersPoolRuntime.OnSimpleStashShowFinished(__instance, item); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.SimpleShowPost, ex); }
     }
@@ -496,14 +521,24 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.LogError("uiinput-close", ex); return true; }
     }
 
-    internal static bool QuickAccessShowPrefix(InventoryScreenQuickAccessPanel __instance)
+    internal static bool QuickAccessShowPrefix(InventoryScreenQuickAccessPanel __instance, out bool __state)
     {
-        try { return !ContainersPoolRuntime.TrySkipQuickAccessShow(__instance); }
+        __state = false;
+        try
+        {
+            if (ContainersPoolRuntime.TrySkipQuickAccessShow(__instance))
+            {
+                __state = true; // skipped by TSB's own keep-alive prefix
+                return false;
+            }
+            return true;
+        }
         catch (Exception ex) { ContainersPoolRuntime.LogError("quick-show", ex); return true; }
     }
 
-    internal static void QuickAccessShowPostfix(InventoryScreenQuickAccessPanel __instance)
+    internal static void QuickAccessShowPostfix(InventoryScreenQuickAccessPanel __instance, bool __runOriginal, bool __state)
     {
+        if (!__runOriginal && !__state) return; // foreign prefix skipped Show
         try { ContainersPoolRuntime.OnQuickAccessShowFinished(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.QuickShowPost, ex); }
     }
@@ -520,26 +555,46 @@ internal static class Patches
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.QuickAnimHide, ex); return true; }
     }
 
-    internal static bool HealthParametersShowPrefix(HealthParametersPanel __instance)
+    internal static bool HealthParametersShowPrefix(HealthParametersPanel __instance, out bool __state)
     {
-        try { return !ContainersPoolRuntime.TrySkipPlayerHealthParamsShow(__instance); }
+        __state = false;
+        try
+        {
+            if (ContainersPoolRuntime.TrySkipPlayerHealthParamsShow(__instance))
+            {
+                __state = true; // skipped by TSB's own keep-alive prefix
+                return false;
+            }
+            return true;
+        }
         catch (Exception ex) { ContainersPoolRuntime.LogError("healthparams-show", ex); return true; }
     }
 
-    internal static void HealthParametersShowPostfix(HealthParametersPanel __instance)
+    internal static void HealthParametersShowPostfix(HealthParametersPanel __instance, bool __runOriginal, bool __state)
     {
+        if (!__runOriginal && !__state) return; // foreign prefix skipped Show
         try { ContainersPoolRuntime.OnHealthParamsShowFinished(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.HealthParamsShowPost, ex); }
     }
 
-    internal static bool HealthPanelShowPrefix(InventoryScreenHealthPanel __instance)
+    internal static bool HealthPanelShowPrefix(InventoryScreenHealthPanel __instance, out bool __state)
     {
-        try { return !ContainersPoolRuntime.TrySkipPlayerHealthPanelShow(__instance); }
+        __state = false;
+        try
+        {
+            if (ContainersPoolRuntime.TrySkipPlayerHealthPanelShow(__instance))
+            {
+                __state = true; // skipped by TSB's own keep-alive prefix
+                return false;
+            }
+            return true;
+        }
         catch (Exception ex) { ContainersPoolRuntime.LogError("healthpanel-show", ex); return true; }
     }
 
-    internal static void HealthPanelShowPostfix(InventoryScreenHealthPanel __instance)
+    internal static void HealthPanelShowPostfix(InventoryScreenHealthPanel __instance, bool __runOriginal, bool __state)
     {
+        if (!__runOriginal && !__state) return; // foreign prefix skipped Show
         try { ContainersPoolRuntime.OnHealthPanelShowFinished(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.HealthPanelShowPost, ex); }
     }
@@ -552,10 +607,17 @@ internal static class Patches
     }
 #endif
 
-    internal static void WorldStartedPostfix(GameWorld __instance)
+    internal static void WorldStartedPostfix(GameWorld __instance, bool __runOriginal)
     {
         try
         {
+            if (!__runOriginal)
+            {
+                // A foreign prefix skipped GameWorld.OnGameStarted: do not arm world tracking/prewarm for
+                // a world start that never ran. TSB stays in its previous (folded/vanilla) state.
+                ContainersPoolRuntime.LogNote("world", "world start skipped by foreign prefix (__runOriginal=false) -> TSB stays folded");
+                return;
+            }
 #if TSB_PROFILING
             ProfilerRuntime.OnWorldStarted();
 #endif

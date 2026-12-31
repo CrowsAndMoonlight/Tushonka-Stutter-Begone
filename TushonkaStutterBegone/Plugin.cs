@@ -25,11 +25,11 @@ public sealed class Plugin : BasePlugin
     public const string PluginGuid = "com.crowsandmoonlight.tushonkastutterbegone";
     public const string PluginName = "Tushonka-Stutter-Begone";
 #if TSB_PROFILING
-    public const string PluginVersion = "1.9.4-dev";
+    public const string PluginVersion = "2.0.0-dev";
 #elif TSB_DIAG
-    public const string PluginVersion = "1.9.4-diag";
+    public const string PluginVersion = "2.0.0-diag";
 #else
-    public const string PluginVersion = "1.9.4";
+    public const string PluginVersion = "2.0.0";
 #endif
 
     public override void Load()
@@ -54,6 +54,11 @@ public sealed class Plugin : BasePlugin
             new ConfigDescription(
                 "Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame for raid inventory, loot-container and corpse opens (clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
                 new AcceptableValueRange<float>(0.2f, 5.0f)));
+        var autoFallbackCfg = Config.Bind(
+            "Compatibility",
+            "AutoFallback",
+            true,
+            "Automatically fold TSB's affected optimizations back to vanilla behavior when another mod's Harmony patches touch the same inventory UI code paths. Unknown owners trigger fallback; known-compatible mods with active compatibility shims are allowed. Set to false to disable compatibility fallback and keep all TSB features enabled. Requires restarting the game.");
 #if TSB_PROFILING
         var profilingCfg = Config.Bind(
             "Profiling",
@@ -65,6 +70,7 @@ public sealed class Plugin : BasePlugin
 #if TSB_PROFILING
         ContainersPoolRuntime.SetProfilingActive(profilingOn);
 #endif
+        CompatGuard.Initialize(Log, autoFallbackCfg.Value);
         ContainersPoolRuntime.Initialize(Log, enabledCfg.Value, prewarmCfg.Value, deferredBudgetCfg.Value);
         HudKeepAliveRuntime.Initialize(enabledCfg.Value);
 
@@ -214,6 +220,7 @@ public sealed class Plugin : BasePlugin
             try
             {
                 harmony.Patch(prepareItems, finalizer: new HarmonyMethod(AccessTools.Method(typeof(Patches), nameof(Patches.PrepareItemsFinalizer))));
+                CompatGuard.RegisterTarget(prepareItems);
                 statuses["GridView.PrepareItems repair"] = "ok";
             }
             catch (Exception ex) { statuses["GridView.PrepareItems repair"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
@@ -346,6 +353,16 @@ public sealed class Plugin : BasePlugin
         }
         catch (Exception ex) { statuses["diag HideoutBattleUIScreenController.OnShootingRangeStatus"] = $"patch_failed: {ex.GetType().Name}: {ex.Message}"; }
         ContainersPoolRuntime.LogNote("hud", $"diag hook HideoutBattleUIScreenController.OnShootingRangeStatus -> {(statuses.TryGetValue("diag HideoutBattleUIScreenController.OnShootingRangeStatus", out var srs) ? srs : "missing")}");
+        try
+        {
+            var simulateCfg = Config.Bind(
+                "Diagnostic",
+                "SimulateUnknownPatch",
+                "",
+                "Diagnostic/dev builds only: semicolon-separated TSB target names (Type.Method, e.g. ComplexStashPanel.Show;GridView.Show) that a simulated unknown Harmony owner patches, to test automatic compatibility fallback. Release builds have no such option.");
+            CompatGuard.InitDiagnosticSimulation(simulateCfg.Value);
+        }
+        catch (Exception ex) { ContainersPoolRuntime.LogNote("compat", $"diag simulation init failed: {ex.GetType().Name}: {ex.Message}"); }
 #endif
 
         AddComponent<ModRuntime>();
@@ -407,6 +424,7 @@ public sealed class Plugin : BasePlugin
 #else
             harmony.Patch(target, prefix: prefixMethod, postfix: postfixMethod);
 #endif
+            CompatGuard.RegisterTarget(target);
             statuses[name] = "ok";
         }
         catch (Exception ex)

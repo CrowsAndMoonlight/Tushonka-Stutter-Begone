@@ -5,13 +5,16 @@
 
 .DESCRIPTION
     Decompiles the DLL with ilspycmd and fails (exit code 1) if the build contains profiler or
-    diagnostic types, diagnostic hooks, event-log/file output, more than the one release log call,
-    extra config binds, or diagnostic strings. Also scans the raw binary (UTF-8 and UTF-16LE).
+    diagnostic types, diagnostic hooks, event-log/file output, unexpected log calls, extra config
+    binds, or diagnostic strings. Also scans the raw binary (UTF-8 and UTF-16LE).
+
+    Release logging allowed: the single loaded LogInfo line plus the bounded compatibility-fallback
+    LogWarning call in CompatGuard (silent unless an unknown Harmony owner triggers a fold).
 
     Requires ilspycmd (pass -IlSpyCmd, set $env:ILSPYCMD, or have ilspycmd on PATH).
 
 .EXAMPLE
-    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 1.9.3
+    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.0.0
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -80,7 +83,7 @@ try {
 
     # 1. Types
     $allowed = @('Plugin', 'ModRuntime', 'Patches', 'ContainersPoolRuntime', 'DynamicMapsCompat',
-                 'HealthyInventoryCompat', 'LiveGearPreviewCompat', 'HudKeepAliveRuntime')
+                 'HealthyInventoryCompat', 'LiveGearPreviewCompat', 'HudKeepAliveRuntime', 'CompatGuard')
     $typeFiles = @($csFiles | Where-Object { $_.Name -ne 'AssemblyInfo.cs' } | ForEach-Object { $_.BaseName } | Sort-Object -Unique)
     $extraTypes = @($typeFiles | Where-Object { $allowed -notcontains $_ })
     $missingTypes = @($allowed | Where-Object { $typeFiles -notcontains $_ })
@@ -88,26 +91,35 @@ try {
     Check ($missingTypes.Count -eq 0) "types: all expected types present" ($(if ($missingTypes.Count) { "missing: " + ($missingTypes -join ", ") } else { "$($allowed.Count) types" }))
 
     $forbiddenTypes = @('ProfilerRuntime', 'EventLogWriter', 'class Diag', 'class Models', 'ProfileStatus',
-                        'GetAllPatchedMethods', 'GetPatchInfo', 'LogForeignHarmonyOwners', 'IsTsbHarmonyId',
-                        'HideoutShootingRangeStatusPostfix', 'OnShootingRangeStatus')
+                        'LogForeignHarmonyOwners', 'IsTsbHarmonyId',
+                        'HideoutShootingRangeStatusPostfix', 'OnShootingRangeStatus',
+                        'LogDiagReportOnce', 'LogLoadedPlugins', 'InitDiagnosticSimulation', 'SimulatedOwnerPrefix',
+                        'LogDiagTriggers', 'DescribeForeignPatches', 'SimulateUnknownPatch', 'tsb.diag.simulation')
     $typeHits = @($forbiddenTypes | Where-Object { $text.Contains($_) })
     Check ($typeHits.Count -eq 0) "types: no profiler/diagnostic types or hooks" ($typeHits -join ", ")
 
-    # 2. Logging / file output: exactly one release log call
+    # 2. Logging / file output: only the loaded LogInfo line and the bounded compatibility warning call
     $logMatches = [regex]::Matches($text, '\.(Log(?:Info|Warning|Error|Debug|Message|Fatal)?|Console\.\w+|Debug\.\w+|File\.\w+|FileStream|StreamWriter)\s*\(')
     $logLines = @()
     foreach ($m in $logMatches) {
         $ln = ($text.Substring(0, $m.Index) -split "`n").Count
         $logLines += ("L{0}: {1}" -f $ln, $lines[$ln - 1].Trim())
     }
-    Check ($logMatches.Count -eq 1) "logging: exactly one log/file/console call" ("count=$($logMatches.Count) $(if ($logLines.Count) { '| ' + ($logLines -join ' | ') })")
+    Check ($logMatches.Count -eq 2) "logging: exactly two log/file/console calls (loaded + compatibility fallback)" ("count=$($logMatches.Count) $(if ($logLines.Count) { '| ' + ($logLines -join ' | ') })")
+    $ioMatches = [regex]::Matches($text, '\.(Console\.\w+|Debug\.\w+|File\.\w+|FileStream|StreamWriter)\s*\(')
+    Check ($ioMatches.Count -eq 0) "logging: no file/console/debug output" ("count=$($ioMatches.Count)")
+    $infoHits = @($logLines | Where-Object { $_ -match '\.LogInfo\(' })
+    $warnHits = @($logLines | Where-Object { $_ -match '\.LogWarning\(' })
+    Check ($logLines.Count -eq 2 -and $infoHits.Count -eq 1 -and $warnHits.Count -eq 1) "logging: one loaded LogInfo + one compatibility LogWarning" ("info=$($infoHits.Count) warning=$($warnHits.Count)")
     Check ($text.Contains('" loaded."')) "logging: release loaded message present"
+    Check ($text.Contains('"compatibility fallback: unknown Harmony owner ')) "logging: compatibility fallback warning message present"
 
     # 3. Config binds
     $binds = @([regex]::Matches($text, 'Config\.Bind<[^>]+>\("([^"]+)", "([^"]+)"') | ForEach-Object { $_.Groups[1].Value + "/" + $_.Groups[2].Value } | Sort-Object)
-    $expectedBinds = @('General/DeferredBudgetMs', 'General/Enabled', 'General/Prewarm')
-    Check ((($binds -join ",") -eq ($expectedBinds -join ","))) "config: exactly the 3 General binds" ($binds -join ", ")
-    Check (-not $text.Contains('"Profiling"')) "config: no Profiling section bind"
+    $expectedBinds = @('Compatibility/AutoFallback', 'General/DeferredBudgetMs', 'General/Enabled', 'General/Prewarm')
+    Check ((($binds -join ",") -eq ($expectedBinds -join ","))) "config: exactly the 4 binds (3 General + Compatibility/AutoFallback)" ($binds -join ", ")
+    $forbiddenBinds = @($text.Contains('"Profiling"'), $text.Contains('"Diagnostic"'))
+    Check (-not ($forbiddenBinds -contains $true)) "config: no Profiling or Diagnostic section bind"
 
     # 4. Version
     $verMatches = [regex]::Matches($text, 'PluginVersion\s*=\s*"([^"]+)"')
@@ -125,7 +137,9 @@ try {
                  'prewarm:', 'prebuild:', 'compat:', 'timing:', 'events-', 'show enter', 'hide enter',
                  'non-raid controller', 'frame_stutter', 'jsonl',
                  'harmony shared target', 'harmony conflict report', 'keep-alive hook set',
-                 'state sweep', '[Tushonka-Stutter-Begone]', 'Event log')
+                 'state sweep', '[Tushonka-Stutter-Begone]', 'Event log',
+                 'loaded plugins', 'harmony neighbor', 'auto-fallback', 'SimulateUnknownPatch',
+                 'tsb.diag.simulation', 'world start skipped')
     $phraseHits = @($phrases | Where-Object { $text.Contains($_) })
     Check ($phraseHits.Count -eq 0) "strings: no diagnostic phrases in decompiled text" ($phraseHits -join ", ")
 
@@ -141,7 +155,9 @@ try {
                      'frame_stutter', 'profile_status', 'timing:', 'keep-alive:', 'prebuild:', 'compat:',
                      'world ending', 'raid UI reset', 'corpse UI reset', 'defer:', 'stale corpse', 'show enter',
                      'hide enter', 'non-raid controller', 'OnShootingRangeStatus', 'harmony conflict report',
-                     'harmony shared target', 'keep-alive hook set', 'state sweep', '[Tushonka-Stutter-Begone]')) {
+                     'harmony shared target', 'keep-alive hook set', 'state sweep', '[Tushonka-Stutter-Begone]',
+                     'loaded plugins', 'harmony neighbor', 'auto-fallback', 'SimulateUnknownPatch',
+                     'tsb.diag.simulation', 'world start skipped')) {
         $binaryPhrases.Add($p)
     }
     if ($pluginVersion) {

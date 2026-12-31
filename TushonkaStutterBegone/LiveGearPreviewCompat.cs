@@ -50,6 +50,9 @@ internal static class LiveGearPreviewCompat
     /// <summary>True when TSB must not use kept-close/fast-show for Live Gear Preview.</summary>
     internal static bool ScreenKeepDisabled => NoScreenKeep;
 
+    /// <summary>True while the supported LiveGearPreview version and TSB's prebuild/fast-show shims are active.</summary>
+    internal static bool KnownActive => Detected && Applied && !NoScreenKeep && !NoPrebuild;
+
     internal static void EnsureApplied()
     {
         if (_checked) return;

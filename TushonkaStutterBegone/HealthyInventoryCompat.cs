@@ -62,6 +62,13 @@ internal static class HealthyInventoryCompat
     /// </summary>
     internal static bool ScreenKeepDisabled => NoScreenKeep || (Detected && !IsColumnEnabled());
 
+    /// <summary>
+    /// True while the supported HealthyInventory version and TSB's shims are active. CompatGuard allows
+    /// HealthyInventory's Harmony owners only while this is true; unsupported/broken installs are folded
+    /// strictly like any other unknown owner.
+    /// </summary>
+    internal static bool KnownActive => Detected && RefreshShimActive && !NoScreenKeep && !DeactivateHeldCorpseRoot;
+
     private static bool IsColumnEnabled()
     {
         try

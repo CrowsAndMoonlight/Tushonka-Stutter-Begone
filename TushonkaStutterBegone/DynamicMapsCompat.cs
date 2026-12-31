@@ -31,6 +31,9 @@ internal static class DynamicMapsCompat
     /// <summary>True when TSB must not keep the InventoryScreen root active off-canvas (fallback).</summary>
     internal static bool NoRootKeepAlive { get; private set; }
 
+    /// <summary>True while the supported DynamicMaps version and TSB's activeInHierarchy shim are active.</summary>
+    internal static bool KnownActive { get; private set; }
+
     internal static void EnsureApplied()
     {
         if (_checked) return;
@@ -108,6 +111,7 @@ internal static class DynamicMapsCompat
                 EnableFallback("activeInHierarchy call not found in MapPeekComponent.Update");
                 return;
             }
+            KnownActive = true;
             ContainersPoolRuntime.LogNote("compat", $"dynamicmaps: version {ver}, activeInHierarchy shim applied to MapPeekComponent.Update ({_replacements} call(s))");
         }
         catch (Exception ex)
@@ -118,6 +122,7 @@ internal static class DynamicMapsCompat
 
     private static void EnableFallback(string reason)
     {
+        KnownActive = false;
         NoRootKeepAlive = true;
         ContainersPoolRuntime.LogNote("compat", $"dynamicmaps: falling back to inactive InventoryScreen root ({reason})");
     }

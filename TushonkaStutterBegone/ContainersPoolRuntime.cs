@@ -369,7 +369,7 @@ internal static class ContainersPoolRuntime
         LogNote("hooks", $"keep-alive hook set -> {(hooksOk ? "ok" : "disabled (falling back to vanilla)")}");
     }
 
-    private static bool KeepReady => _enabled && _keepHooksOk && !_keepSuspended;
+    private static bool KeepReady => _enabled && _keepHooksOk && !_keepSuspended && CompatGuard.KeepAliveAllowed;
 
     internal static bool KeepOptimizationsAllowed => KeepReady;
 
@@ -450,47 +450,6 @@ internal static class ContainersPoolRuntime
         catch (Exception ex) { LogError("state-sweep", ex); }
     }
 
-#if TSB_PROFILING || TSB_DIAG
-    private static bool _harmonyReportLogged;
-
-    /// <summary>Diagnostic builds only: log TSB-patched methods that another mod also patches.</summary>
-    private static void LogForeignHarmonyOwners()
-    {
-        if (_harmonyReportLogged) return;
-        _harmonyReportLogged = true;
-        try
-        {
-            int shared = 0;
-            foreach (var method in Harmony.GetAllPatchedMethods())
-            {
-                var info = Harmony.GetPatchInfo(method);
-                if (info == null || info.Owners == null || info.Owners.Count == 0) continue;
-                bool tsbOwns = false;
-                List<string>? others = null;
-                foreach (var owner in info.Owners)
-                {
-                    if (IsTsbHarmonyId(owner)) tsbOwns = true;
-                    else (others ??= new List<string>()).Add(owner ?? "?");
-                }
-                if (!tsbOwns || others == null) continue;
-                shared++;
-                string typeName = method.DeclaringType != null ? method.DeclaringType.Name : "?";
-                LogNote("compat", $"harmony shared target {typeName}.{method.Name}: other owners = {string.Join(", ", others)}");
-            }
-            LogNote("compat", $"harmony conflict report: {shared} TSB target(s) also patched by other mods");
-        }
-        catch (Exception ex) { LogError("harmony-report", ex); }
-    }
-
-    private static bool IsTsbHarmonyId(string? id)
-    {
-        return id == Plugin.PluginGuid
-            || id == Plugin.PluginGuid + ".dynamicmaps"
-            || id == Plugin.PluginGuid + ".healthyinventory"
-            || id == Plugin.PluginGuid + ".livegearpreview";
-    }
-#endif
-
     private static bool IsWorldAlive(GameWorld? world)
     {
         try
@@ -559,6 +518,34 @@ internal static class ContainersPoolRuntime
             }
         }
         catch (Exception ex) { LogError("non-raid-hud-" + reason, ex); }
+    }
+
+    /// <summary>
+    /// Called by CompatGuard when a new unknown Harmony owner touches TSB's inventory UI code paths and
+    /// feature groups are folded back to vanilla. Pending deferred views are created first so nothing is
+    /// lost, then any live raid UI state is returned to the vanilla closed state (all off-canvas roots
+    /// restored, kept UI vanilla-closed, HUD restored/deactivated, deferred queues cleared). The sticky
+    /// CompatGuard fold mask keeps the affected features off for the rest of the session.
+    /// </summary>
+    internal static void OnCompatFallback(CompatGuard.Feature added)
+    {
+        try
+        {
+            bool deferralBlocked = (added & (CompatGuard.Feature.GridDeferral | CompatGuard.Feature.SlotDeferral)) != 0;
+            bool willReset = _enabled && HasTrackedRaidState();
+            // Never drop queued item/slot views: create them now before the gates or a raid-scope reset
+            // clear the deferred queues (rare late-detection path only; normal detection happens in the menu).
+            if ((deferralBlocked || willReset) && (DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0))
+                FlushDeferredItemViews();
+            if (!willReset) return;
+            var trackedWorld = _worldRef;
+            LogNote("world", "compat auto-fallback -> full raid-scope reset (falling back to vanilla paths)");
+            ResetPlayerStateInternal("compat-fallback");
+            // Still in the raid: keep the world reference so the liveness watchdog and any still-enabled
+            // features stay raid-scope aware for the rest of this raid.
+            if (IsWorldAlive(trackedWorld)) _worldRef = trackedWorld;
+        }
+        catch (Exception ex) { LogError("compat-fallback", ex); }
     }
 
     /// <summary>
@@ -1127,17 +1114,17 @@ internal static class ContainersPoolRuntime
         ResetErrorGuards();
         ResetPlayerStateInternal("world-start");
         _worldEnding = false;
-        _worldRef = world;
-        LogNote("world", $"world start (enabled={_enabled}, prewarm={_prewarmEnabled}, keepHooksOk={_keepHooksOk}, ptr=0x{(world != null ? world.Pointer.ToInt64() : 0):X})");
         if (_enabled)
         {
             DynamicMapsCompat.EnsureApplied();
             HealthyInventoryCompat.EnsureApplied();
             LiveGearPreviewCompat.EnsureApplied();
-#if TSB_PROFILING || TSB_DIAG
-            LogForeignHarmonyOwners();
-#endif
+            // Evaluate before the world reference is set: a newly detected conflict folds the gates
+            // without scheduling prewarm and without needing a reset (raid state was just cleared).
+            CompatGuard.Evaluate("world-start");
         }
+        _worldRef = world;
+        LogNote("world", $"world start (enabled={_enabled}, prewarm={_prewarmEnabled}, keepHooksOk={_keepHooksOk}, compatBlocked={CompatGuard.DescribeBlocked()}, ptr=0x{(world != null ? world.Pointer.ToInt64() : 0):X})");
         if (!KeepReady || !_prewarmEnabled) return;
         _prewarmScheduled = true;
         _prewarmDelay = PrewarmDelayFrames;
@@ -1176,6 +1163,7 @@ internal static class ContainersPoolRuntime
         DynamicMapsCompat.EnsureApplied();
         HealthyInventoryCompat.EnsureApplied();
         LiveGearPreviewCompat.EnsureApplied();
+        CompatGuard.Tick();
         var world = _worldRef;
         if (!_worldEnding && world != null && !IsWorldAlive(world))
         {
@@ -3472,7 +3460,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryRepairPrepareItemsAfterException(GridView? gv, Exception? ex)
     {
         if (_worldEnding) return false;
-        if (!_enabled || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
+        if (!_enabled || !CompatGuard.Allows(CompatGuard.Feature.PrepareRepair) || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
         if (ex is not InvalidOperationException) return false;
         try
         {
@@ -3686,7 +3674,7 @@ internal static class ContainersPoolRuntime
     internal static void ReclaimNonPlayerContainers(ContainersPanel? panel, string reason)
     {
         if (_worldEnding) return;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero) return;
+        if (!_enabled || !CompatGuard.Allows(CompatGuard.Feature.SlotPool) || panel == null || panel.Pointer == IntPtr.Zero) return;
         if (_playerPanelKey != IntPtr.Zero && panel.Pointer == _playerPanelKey) return;
         try
         {
@@ -4652,7 +4640,7 @@ internal static class ContainersPoolRuntime
     internal static void DetachBeforeClose(ContainersPanel? panel, string reason)
     {
         if (_worldEnding) return;
-        if (!_enabled || panel == null) return;
+        if (!_enabled || !CompatGuard.Allows(CompatGuard.Feature.SlotPool) || panel == null) return;
 
         try
         {
@@ -4691,7 +4679,7 @@ internal static class ContainersPoolRuntime
     {
         view = null!;
         if (_worldEnding) return false;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero || _forceNewInstantiate > 0) return false;
+        if (!_enabled || !CompatGuard.Allows(CompatGuard.Feature.SlotPool) || panel == null || panel.Pointer == IntPtr.Zero || _forceNewInstantiate > 0) return false;
 
         try
         {
@@ -4755,7 +4743,7 @@ internal static class ContainersPoolRuntime
     internal static void StoreNew(ContainersPanel? panel, EquipmentSlot slotName, SlotView? view)
     {
         if (_worldEnding) return;
-        if (!_enabled || panel == null || panel.Pointer == IntPtr.Zero || view == null || !IsAlive(view)) return;
+        if (!_enabled || !CompatGuard.Allows(CompatGuard.Feature.SlotPool) || panel == null || panel.Pointer == IntPtr.Zero || view == null || !IsAlive(view)) return;
 
         try
         {
@@ -4788,7 +4776,7 @@ internal static class ContainersPoolRuntime
     internal static void FixPocketsAfterShow(ContainersPanel? panel)
     {
         if (_worldEnding) return;
-        if (!_enabled || panel == null) return;
+        if (!_enabled || !CompatGuard.Allows(CompatGuard.Feature.SlotPool) || panel == null) return;
         try
         {
             var dict = panel._slotViews;
@@ -5004,7 +4992,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryTakePooledGridView(GeneratedGridsView? owner, ref GridView result)
     {
         if (_worldEnding) return false;
-        if (!_enabled || !_gridViewPoolOk || owner == null || owner.Pointer == IntPtr.Zero) return false;
+        if (!_enabled || !_gridViewPoolOk || !CompatGuard.Allows(CompatGuard.Feature.GridViewPool) || owner == null || owner.Pointer == IntPtr.Zero) return false;
         try
         {
             var template = owner._gridViewTemplate;
@@ -5039,7 +5027,7 @@ internal static class ContainersPoolRuntime
     internal static void RememberGridViewTemplate(GeneratedGridsView? owner, GridView? created)
     {
         if (_worldEnding) return;
-        if (!_enabled || !_gridViewPoolOk || owner == null || created == null || created.Pointer == IntPtr.Zero) return;
+        if (!_enabled || !_gridViewPoolOk || !CompatGuard.Allows(CompatGuard.Feature.GridViewPool) || owner == null || created == null || created.Pointer == IntPtr.Zero) return;
         try
         {
             var template = owner._gridViewTemplate;
@@ -5056,7 +5044,7 @@ internal static class ContainersPoolRuntime
     private static bool TryPoolGridView(GridView? gv)
     {
         if (_worldEnding) return false;
-        if (!_enabled || !_gridViewPoolOk || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
+        if (!_enabled || !_gridViewPoolOk || !CompatGuard.Allows(CompatGuard.Feature.GridViewPool) || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
         if (!GridViewTemplates.TryGetValue(gv.Pointer, out var key)) return false;
         GridViewTemplates.Remove(gv.Pointer);
         int total = 0;
@@ -5103,9 +5091,11 @@ internal static class ContainersPoolRuntime
     internal static void OnSimpleStashShowEnter()
     {
         if (_worldEnding) return;
-        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || !IsTrackedRaidScreenAlive() || _simpleShowDeferArmed)
+        bool deferAllowed = (_gridDeferOk && CompatGuard.Allows(CompatGuard.Feature.GridDeferral))
+            || (_slotDeferOk && CompatGuard.Allows(CompatGuard.Feature.SlotDeferral));
+        if (!_enabled || !deferAllowed || !IsTrackedRaidScreenAlive() || _simpleShowDeferArmed)
         {
-            if (_enabled) LogOnce("simple-defer-skip", $"loot: defer scope not entered (grid={_gridDeferOk} slot={_slotDeferOk} screen={IsTrackedRaidScreenAlive()} armed={_simpleShowDeferArmed})");
+            if (_enabled) LogOnce("simple-defer-skip", $"loot: defer scope not entered (grid={_gridDeferOk} slot={_slotDeferOk} compat={CompatGuard.DescribeBlocked()} screen={IsTrackedRaidScreenAlive()} armed={_simpleShowDeferArmed})");
             return;
         }
         _simpleShowDeferArmed = true;
@@ -5123,7 +5113,9 @@ internal static class ContainersPoolRuntime
     internal static void OnContainersShowEnter()
     {
         if (_worldEnding) return;
-        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _containersShowDeferArmed) return;
+        bool deferAllowed = (_gridDeferOk && CompatGuard.Allows(CompatGuard.Feature.GridDeferral))
+            || (_slotDeferOk && CompatGuard.Allows(CompatGuard.Feature.SlotDeferral));
+        if (!_enabled || !deferAllowed || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _containersShowDeferArmed) return;
         _containersShowDeferArmed = true;
         EnterLootDeferScope();
         if (_deferAllGridViewsOnce)
@@ -5144,7 +5136,9 @@ internal static class ContainersPoolRuntime
     internal static void OnEquipmentShowEnter()
     {
         if (_worldEnding) return;
-        if (!_enabled || (!_gridDeferOk && !_slotDeferOk) || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _equipmentShowDeferArmed) return;
+        bool deferAllowed = (_gridDeferOk && CompatGuard.Allows(CompatGuard.Feature.GridDeferral))
+            || (_slotDeferOk && CompatGuard.Allows(CompatGuard.Feature.SlotDeferral));
+        if (!_enabled || !deferAllowed || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _equipmentShowDeferArmed) return;
         _equipmentShowDeferArmed = true;
         EnterLootDeferScope();
     }
@@ -5159,7 +5153,7 @@ internal static class ContainersPoolRuntime
     internal static void OnGridViewShowEnter(GridView? gv, Grid? grid, bool magnify)
     {
         if (_worldEnding) return;
-        if (!_enabled || !_gridDeferOk || gv == null || gv.Pointer == IntPtr.Zero) return;
+        if (!_enabled || !_gridDeferOk || !CompatGuard.Allows(CompatGuard.Feature.GridDeferral) || gv == null || gv.Pointer == IntPtr.Zero) return;
         try
         {
             CancelDeferredItemViewsForGrid(gv.Pointer);
@@ -5212,7 +5206,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryDeferGridItemView(GridView? gv, Item? item, ItemUiContext? itemUiContext, IItemOwner? itemOwner)
     {
         if (_worldEnding) return false;
-        if (!_enabled || !_gridDeferOk || gv == null || item == null) return false;
+        if (!_enabled || !_gridDeferOk || !CompatGuard.Allows(CompatGuard.Feature.GridDeferral) || gv == null || item == null) return false;
         try
         {
             if (_deferWindowGridKey == IntPtr.Zero || gv.Pointer != _deferWindowGridKey) return false;
@@ -5259,7 +5253,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryDeferSlotItemView(SlotView? slotView, Item? item, IItemOwner? itemOwner)
     {
         if (_worldEnding) return false;
-        if (!_enabled || !_slotDeferOk || _deferSlotCreating || slotView == null || item == null) return false;
+        if (!_enabled || !_slotDeferOk || !CompatGuard.Allows(CompatGuard.Feature.SlotDeferral) || _deferSlotCreating || slotView == null || item == null) return false;
         if (slotView.Pointer == IntPtr.Zero || item.Pointer == IntPtr.Zero) return false;
         try
         {
@@ -5666,7 +5660,7 @@ internal static class ContainersPoolRuntime
     {
         state = null;
         if (_worldEnding) return false;
-        if (!_enabled || !_gridPoolOk) return false;
+        if (!_enabled || !_gridPoolOk || !CompatGuard.Allows(CompatGuard.Feature.GridPool)) return false;
         try
         {
             string? key = ComputeGridPoolKey(item, template);
@@ -5692,7 +5686,7 @@ internal static class ContainersPoolRuntime
     internal static void RememberCreatedGrids(ContainedGridsView? result, string? state)
     {
         if (_worldEnding) return;
-        if (!_enabled || !_gridPoolOk || result == null || result.Pointer == IntPtr.Zero || state == null) return;
+        if (!_enabled || !_gridPoolOk || !CompatGuard.Allows(CompatGuard.Feature.GridPool) || result == null || result.Pointer == IntPtr.Zero || state == null) return;
         if (state.Length < 2 || state[0] != 'K') return;
         try
         {
@@ -5707,7 +5701,7 @@ internal static class ContainersPoolRuntime
     internal static bool TryRecycleGridsForCleanup(SearchableItemView.__c__DisplayClass12_0? display)
     {
         if (_worldEnding) return false;
-        if (!_enabled || !_gridPoolOk || display == null) return false;
+        if (!_enabled || !_gridPoolOk || !CompatGuard.Allows(CompatGuard.Feature.GridPool) || display == null) return false;
         try
         {
             var grids = display.containedGridsView;

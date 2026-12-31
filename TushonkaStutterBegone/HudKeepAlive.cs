@@ -1,4 +1,4 @@
-﻿using EFT;
+using EFT;
 using EFT.UI;
 using EFT.UI.Screens;
 using UnityEngine;
@@ -12,12 +12,18 @@ namespace TushonkaStutterBegone;
 /// Both SetActive calls cost ~0.8-1.5 ms and dirty the canvas. Instead the HUD root is hidden by
 /// moving it off-canvas and restored on show without touching CanvasGroup or SetActive.
 /// Only the non-generic UIScreen methods are hooked; BattleUIScreen&lt;,&gt; is never patched.
+///
+/// The keep-alive state is raid-world scoped: a per-frame liveness watchdog (and the OnGameStarted fallback)
+/// detects the torn-down raid world, undoes any off-canvas move and deactivates the root (mirroring the
+/// HideGameObject that was skipped) so the persistent EftBattleUIScreen is reused on-canvas and visible by
+/// the next raid or hideout (RaidBattleUIScreenController / HideoutBattleUIScreenController share the screen).
 /// </summary>
 internal static class HudKeepAliveRuntime
 {
     private const float OffCanvasOffset = 100000f;
 
     private static bool _enabled;
+    private static bool _worldEnding;
     private static GameWorld? _worldRef;
     private static IntPtr _hudKey;
     private static EftBattleUIScreen? _hudRef;
@@ -28,6 +34,7 @@ internal static class HudKeepAliveRuntime
     internal static void Initialize(bool enabled)
     {
         _enabled = enabled;
+        _worldEnding = false;
         Reset();
     }
 
@@ -41,9 +48,68 @@ internal static class HudKeepAliveRuntime
         _hudCanvasGroup = null;
     }
 
-    /// <summary>Called from the GameWorld.OnGameStarted postfix (raid world only).</summary>
+    /// <summary>
+    /// Undo a TSB off-canvas HUD hide before the world/UI is reused: restore the canvas position and
+    /// deactivate the root, which is exactly the state vanilla UIScreen.HideGameObject would have left.
+    /// If the HUD was not moved there is nothing to do (it is either shown on-canvas or already hidden).
+    /// </summary>
+    private static void RestoreHudForWorldEnd(string reason)
+    {
+        if (!_hudMoved) return;
+        var hud = _hudRef;
+        try
+        {
+            if (IsAlive(hud))
+            {
+                hud!.transform.localPosition = _hudHomeLocalPos;
+                try
+                {
+                    if (hud.gameObject != null && hud.gameObject.activeSelf) hud.gameObject.SetActive(false);
+                }
+                catch (Exception ex) { ContainersPoolRuntime.NoteError("hud-world-end-deactivate", ex); }
+            }
+        }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError("hud-world-end", ex); }
+        _hudMoved = false;
+        ContainersPoolRuntime.LogNote("hud", $"raid HUD keep-alive state restored/deactivated ({reason})");
+    }
+
+    /// <summary>
+    /// Called every frame (ModRuntime.Update). The raid world is a scene MonoBehaviour: when EFT tears the
+    /// raid down, the object is destroyed and m_CachedPtr becomes zero. That is the world-end signal used
+    /// instead of a GameWorld.Dispose Harmony patch (which is already patched by another mod).
+    /// </summary>
+    internal static void Tick()
+    {
+        if (!_enabled || _worldEnding) return;
+        var world = _worldRef;
+        if (world == null) return;
+        if (RaidWorldAlive()) return;
+        _worldEnding = true;
+        RestoreHudForWorldEnd("world-lost");
+        Reset();
+    }
+
+    /// <summary>
+    /// Called by ContainersPoolRuntime whenever the raid scope is reset for a world transition
+    /// (non-raid lobby/hideout screen open, world start, initialize): restore/deactivate any off-canvas
+    /// HUD and disarm the HUD keep-alive until the next raid world starts.
+    /// </summary>
+    internal static void OnRaidScopeReset(string reason)
+    {
+        if (!_enabled) return;
+        _worldEnding = true;
+        RestoreHudForWorldEnd(reason);
+        Reset();
+    }
+
+    /// <summary>Called on GameWorld.OnGameStarted (raid world) and as a fallback.</summary>
     internal static void OnWorldStarted(GameWorld? world)
     {
+        _worldEnding = false;
+        // Fallback if the player jumped worlds without a non-raid screen open: never start a new raid world
+        // with a HUD left off-canvas.
+        RestoreHudForWorldEnd("world-start");
         Reset();
         if (_enabled && world != null && world.Pointer != IntPtr.Zero) _worldRef = world;
     }
@@ -71,7 +137,7 @@ internal static class HudKeepAliveRuntime
     /// </summary>
     internal static bool TryKeepOnHide(UIScreen? screen)
     {
-        if (!_enabled || screen is not EftBattleUIScreen) return false;
+        if (!_enabled || _worldEnding || screen is not EftBattleUIScreen) return false;
         try
         {
             if (!RaidWorldAlive() || !IsAlive(screen)) return false;
@@ -106,7 +172,7 @@ internal static class HudKeepAliveRuntime
     /// </summary>
     internal static bool TryKeepOnShow(UIScreen? screen)
     {
-        if (!_enabled || screen is not EftBattleUIScreen) return false;
+        if (!_enabled || _worldEnding || screen is not EftBattleUIScreen) return false;
         try
         {
             if (!RaidWorldAlive() || !IsAlive(screen)) return false;
@@ -161,4 +227,3 @@ internal static class HudKeepAliveRuntime
         }
     }
 }
-

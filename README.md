@@ -6,7 +6,7 @@ The plugin removes repeated UI rebuilds from EFT's raid inventory flows (slot vi
 
 | | |
 |---|---|
-| Version | 1.9.0 |
+| Version | 1.9.1 |
 | Plugin GUID | `com.crowsandmoonlight.tushonkastutterbegone` |
 | License | MIT |
 | Source code | https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone |
@@ -96,6 +96,11 @@ All fixes are active in the release build and scoped to the player's in-raid `In
 14. **Rare loot-grid `GridView.PrepareItems` recovery**
     - EFT can rarely throw `InvalidOperationException: Collection was modified` inside `GridView.PrepareItems` when a searchable container's search completes (the vanilla loop aborts after the first item view, leaving later items missing until the container is reopened). TSB attaches a finalizer to `GridView.PrepareItems`: on tracked raid loot grids it suppresses that exception and queues the missing item views (items present in the grid's collection but absent from `GridView.ItemViews`) through the normal deferred-creation path, so they appear on the next quiet frames without reopening. Other exceptions and non-loot grids are rethrown untouched.
 
+15. **Raid-scope / world-transition cleanup (v1.9.1)**
+    - All keep-alive state is raid-world scoped. When the player leaves raid scope (extract/death to hideout or menu, or entering the next raid), TSB restores every root it moved off-canvas and returns kept UI to EFT's vanilla closed state before the persistent CommonUI screens are reused: the HUD root is moved back and deactivated (mirroring the skipped `HideGameObject`), the kept raid `InventoryScreen` is stopped/disposed/field-cleared and deactivated, and `ItemsPanel` / player `EquipmentTab` / `ContainersPanel` / health panels / quick-use bar / container loot panel are closed with EFT's vanilla Close paths (their pooled slot views are returned to the share pool closed). This fixes missing HUD/interact-menu elements in hideout or a second raid, duplicated/stale inventory screens, and stale/empty player panels on the next raid.
+    - Held/prewarmed corpse loot UI is fully torn down at world exit: the corpse `ContainersPanel` views are returned to the pool closed, vanilla `ComplexStashPanel.Close` + `UnConfigure` run (hiding the complex panel, hiding + destroying the TSB-kept `EquipmentTab` clone, closing containers, disposing UI, deactivating the root), and `DestroyStaleCorpseTabs` sweeps any orphan `EquipmentTab` clones under `_lootPanel` (also run on every corpse show/fast-show). This fixes the "corpse inventory from a previous raid is still open / both bodies lootable / new corpse backpack inaccessible" report.
+    - Cleanup triggers are patch-free (TSB does **not** add another Harmony patch to `GameWorld.Dispose`, which LiveGearPreview also patches): a per-frame world-liveness watchdog (`ModRuntime.Update` → `HudKeepAliveRuntime.Tick` / `ContainersPoolRuntime.Tick`), full cleanup + reset in the existing `GameWorld.OnGameStarted` postfix, and a fallback when any non-raid (lobby/hideout) `InventoryScreen.Show` arrives while raid state is still tracked. While cleanup runs (and until the next world starts) every TSB keep/defer hook bails so the vanilla closes run unimpeded.
+
 ### Safety
 
 - Only concrete, non-generic IL2CPP methods are hooked; no generic methods and no async `MoveNext` methods are patched.
@@ -103,6 +108,7 @@ All fixes are active in the release build and scoped to the player's in-raid `In
 - Every hook is optional at runtime: if a target method is missing or a hook fails to apply, that optimisation stays off and the vanilla path runs (e.g. the `ItemsPanel` keep-active path requires the `get_activeSelf` hook; the grid pool requires both `ContainedGridsView.CreateGrids` and cleanup hooks; deferral requires the GridView/SlotView hooks).
 - Off-canvas moves only change `RectTransform.localPosition` of UI roots; `CanvasGroup` values are written only when a value is actually wrong (e.g. a mid-flight fade could leave alpha < 1), never on active hierarchies otherwise.
 - Deploy prebuild runs only on the inactive-but-off-canvas raid `InventoryScreen` after raid world start; it is reset on world start/lobby/raid transitions, never runs on lobby/trader/hideout inventory screens, and any failure falls back to the normal first-open path.
+- Raid-scope cleanup (`_worldEnding` guard) makes every keep/defer hook return the vanilla result while TSB closes the tracked UI with EFT's own Close methods, then clears all tracking fields, queues and pools; the HUD root is only restored/deactivated if TSB had moved it off-canvas. Cleanup is idempotent across the watchdog, non-raid-screen and world-start triggers.
 - The prebuild equipment context is an `EmptyItemContext(EItemViewType.Inventory)` child for the player's equipment; the game's real raid controller context is also `EmptyItemContext` with viewType 3 (`Inventory`), verified in profiling logs.
 - No files are written and no logging except the single `loaded` line in BepInEx's log (release build). No item, profile, quest, health or network state is modified.
 
@@ -150,6 +156,12 @@ Combined compatibility test (TSB + HealthyInventory 2.1.1 + LiveGearPreview 1.5.
 - Magazine load/unload fix verified in profiling raid: after kept-close + fast-show and after Gear → Health → Gear, right-click Unload and loading loose ammo (drag/right-click) work with no `Next process is locked.` toast; log showed `PlayerInventoryController.SetNextProcessLocked(false) mirrored on fast-show`. Root cause/fix in `docs/RESEARCH-NOTES.md`.
 - Container-search recovery verified across follow-up profiling raids: no `GridView.PrepareItems` exception recurred after adding the finalizer; a full-match run opened many containers (1-4 items each) with all 115 hooks `ok` (including `GridView.PrepareItems repair`), no mod errors and the user reported everything as expected. The rare EFT `Collection was modified` abort is documented in `docs/RESEARCH-NOTES.md`; the repair path stays dormant on the normal path.
 - Final clean release build (100,352 bytes, SHA256 `F7497B5E9BC7E7458169ACD6B6209FA3D78F3892A9873DB2D34AEC86495FA158`) rebuilt and statically audited after the post-Step-3 fixes; deployed and verified in the final in-game smoke test with DynamicMaps + HealthyInventory + LiveGearPreview installed (user reported no issues; release log showed only `Tushonka-Stutter-Begone 1.9.0 loaded.`, no new `events-*.jsonl`, config has only the 3 `General` keys, DLL hash matched; only standard EFT exit noise). Release publishing proceeds after this validation.
+- **v1.9.1 raid-transition / corpse-cleanup fixes** verified with the logging-only diagnostic build (`1.9.1-diag`, no profiler/Diag instrumentation hooks; diagnostics written to `LogOutput.log`):
+  - All mods present (DynamicMaps 1.4.1 with server mod loading `/dynamicmaps/load` config, HealthyInventory 2.1.1, LiveGearPreview 1.5.0), 2 raids + hideout: both raid→hideout transitions logged `raid UI reset (non-raid-screen, hadState=True)` → `hud: raid HUD keep-alive state restored/deactivated (non-raid-screen)` → `corpse UI reset … (held=True, prewarmed=True)` → `raid InventoryScreen reset (kept=True, active=False)`, followed by HealthyInventory's normal lobby layout; 7 other-corpse teardowns, 5 held-corpse reuses, 5 search-in-progress vanilla closes, 1 Gear↔Health keep with corpse open, container loot, magazine/meds, DynamicMaps minimap/peek and LGP preview all clean; `ErrorLog.log` empty, no `err-`/failed hooks/stale clone/defer drops.
+  - TSB only (DynamicMaps/HealthyInventory/LiveGearPreview client plugins removed), 3 raids + hideout: `compat: … not installed` for all three, 3 clean transitions each with HUD restore + corpse teardown + screen reset, 3 search-in-progress closes, 3 other-corpse teardowns, held reuse, Gear↔Health keep and the HealthyInventory-absent `InventoryScreenHealthPanel` off-canvas keep path; `ErrorLog.log` empty, no errors; user reported no issues.
+  - Prewarm/pool across worlds: `pool=25` reused on later raid starts (0 new slot views after the first raid's 21–25 built).
+- v1.9.1 clean release build (107,520 bytes, SHA256 `903C4DCBE39180BAB65A4A635E7C29E1A6E652B92ABA3F798CDA750BC5495882`) statically audited: 8 types only (`Plugin`, `ModRuntime`, `Patches`, `ContainersPoolRuntime`, `DynamicMapsCompat`, `HealthyInventoryCompat`, `LiveGearPreviewCompat`, `HudKeepAliveRuntime`); 39 `TryPatch` hooks + `GridView.PrepareItems` finalizer (no `GameWorld.Dispose` patch); one release log call (`Tushonka-Stutter-Begone 1.9.1 loaded.`); 3 config binds (`General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs`); no diagnostic strings (`world ending`, `raid UI reset`, `corpse UI reset`, `keep-alive:`, `defer:`, `events-`, `timing:`, `compat:` etc.) in decompiled text or raw binary string scan; logging helpers compile to empty `[Conditional("TSB_PROFILING")]`/`[Conditional("TSB_DIAG")]` no-ops; metadata 1.9.1 (1.9.1.0); compat plugins by reflection/string only.
+- Final v1.9.1 release smoke test with all mods installed: pending (undeployed until user validation).
 - Lobby stash/trader/hideout screens are intentionally not optimised; only the lobby `InventoryScreen.Show` path runs unmodified there.
 - Not tested against other SPT/EFT versions. Hook targets are specific to SPT 5.0.1; on other versions missing hooks disable the corresponding fix.
 
@@ -163,8 +175,9 @@ For development, a profiling build is available by compiling with `-p:Profiling=
 dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build-dev
 ```
 
-- Version is `1.9.0-dev`.
+- Version is `1.9.1-dev`.
 - Adds `Profiling\Enabled` to the config; when `true` it enables the JSONL event profiler (frame stage timing, hooked inventory events, frame stutter records) written to `C:\SPT\Tushonka-Stutter-Begone\events-<timestamp>.jsonl`, plus diagnostic timers in the log (including first-open/close breakdowns). Set it to `false` to run the profiling build with profiling overhead off.
+- A lighter logging-only diagnostic build is available with `-p:Diagnostic=true` (`1.9.1-diag`): it keeps only TSB's `world:` / `corpse:` / `keep-alive:` / `defer:` / `compat:` diagnostics in `LogOutput.log` (logging helpers are `[Conditional("TSB_PROFILING")]` / `[Conditional("TSB_DIAG")]`), while excluding `ProfilerRuntime`, `EventLogWriter`, `Models` and `Diag` (no event log, no profiling config key, no extra Diag instrumentation hooks). It is used for bug-report/validation runs where the full profiler's large hook footprint is unnecessary.
 - Implementation details, native findings, failed experiments and close/first-open measurements are documented in [`docs/RESEARCH-NOTES.md`](docs/RESEARCH-NOTES.md). `analysis/summarize_events.py` and `analysis/detail_events.py` read the event logs.
 
 ## Build from source
@@ -174,6 +187,10 @@ Requirements: .NET SDK 10 and SPT 5.0.1 at `C:\SPT` (override with `-p:SPTRoot=<
 ```powershell
 # Release build (fixes only, no profiling/debug)
 dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -o .\build-release
+# Diagnostic build (logging only to LogOutput.log; for validation / bug reports)
+dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Diagnostic=true -o .\build-diag
+# Profiling build (event profiler + Diag timers)
+dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Profiling=true -o .\build-dev
 # Deploy
 Copy-Item .\build-release\TushonkaStutterBegone.dll 'C:\SPT\BepInEx\plugins\Tushonka-Stutter-Begone\TushonkaStutterBegone.dll' -Force
 ```

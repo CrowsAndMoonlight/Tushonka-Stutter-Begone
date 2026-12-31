@@ -25,9 +25,11 @@ public sealed class Plugin : BasePlugin
     public const string PluginGuid = "com.crowsandmoonlight.tushonkastutterbegone";
     public const string PluginName = "Tushonka-Stutter-Begone";
 #if TSB_PROFILING
-    public const string PluginVersion = "1.9.0-dev";
+    public const string PluginVersion = "1.9.1-dev";
+#elif TSB_DIAG
+    public const string PluginVersion = "1.9.1-diag";
 #else
-    public const string PluginVersion = "1.9.0";
+    public const string PluginVersion = "1.9.1";
 #endif
 
     public override void Load()
@@ -100,6 +102,11 @@ public sealed class Plugin : BasePlugin
         TryPatch(harmony, statuses, "GameWorld.OnGameStarted",
             AccessTools.Method(typeof(GameWorld), "OnGameStarted"),
             postfix: nameof(Patches.WorldStartedPostfix));
+        // World-end cleanup (restore HUD/screens, tear down held corpse UI before the next world) is driven
+        // without patching GameWorld.Dispose: that concrete method is already Harmony-patched by
+        // LiveGearPreview, and adding a second Harmony patch from TSB made launch crash in
+        // DynamicResolver+DestroyScout.Finalize (GC). Instead a liveness watchdog in Tick detects the
+        // destroyed raid world (and OnGameStarted cleans leftovers), so no world-end hook is needed.
 
         // Fix hooks: slot-view pool + raid player-inventory / HUD keep-alive.
         TryPatch(harmony, statuses, "ContainersPanel.InstantiateSlotView",
@@ -332,6 +339,14 @@ public sealed class Plugin : BasePlugin
             }
             else Log.LogWarning($"hook {status.Key} -> {status.Value}");
         }
+#elif TSB_DIAG
+        // Diagnostic build (logging only, no profiler/Diag instrumentation hooks): one loaded line, warnings
+        // only for hooks that failed to apply, plus TSB's world/corpse/keep-alive/defer LogNote diagnostics.
+        Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
+        foreach (var status in statuses)
+        {
+            if (status.Value != "ok") Log.LogWarning($"hook {status.Key} -> {status.Value}");
+        }
 #else
         Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
 #endif
@@ -383,6 +398,7 @@ public class ModRuntime : MonoBehaviour
             ProfilerRuntime.OnFrameTick();
         }
 #endif
+        HudKeepAliveRuntime.Tick();
         ContainersPoolRuntime.Tick();
     }
 

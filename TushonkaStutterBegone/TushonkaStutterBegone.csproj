@@ -7,9 +7,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TushonkaStutterBegone</AssemblyName>
     <RootNamespace>TushonkaStutterBegone</RootNamespace>
-    <VersionPrefix>1.9.0</VersionPrefix>
-    <Version Condition="'$(Profiling)' == 'true'">$(VersionPrefix)-dev</Version>
-    <Version Condition="'$(Profiling)' != 'true'">$(VersionPrefix)</Version>
+    <VersionPrefix>1.9.1</VersionPrefix>
+    <Version Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)-dev</Version>
+    <Version Condition="'$(Diagnostic)' == 'true'">$(VersionPrefix)-diag</Version>
+    <Version Condition="'$(Profiling)' != 'true' And '$(Diagnostic)' != 'true'">$(VersionPrefix)</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Tushonka-Stutter-Begone</Product>
     <Company>CrowsAndMoonlight</Company>
@@ -25,12 +26,19 @@
     <Deterministic>true</Deterministic>
     <SPTRoot Condition="'$(SPTRoot)' == ''">C:\SPT</SPTRoot>
     <!-- Development builds: dotnet build -c Release -p:Profiling=true (adds profiler, event log, Diag timers).
+         Diagnostic builds: dotnet build -c Release -p:Diagnostic=true (logging only: TSB's LogNote/LogOnce
+         diagnostics to LogOutput.log, no profiler/Diag Harmony instrumentation hooks; avoids the heavy
+         hook footprint that makes CoreCLR startup flaky on this BepInEx build).
          Default/release builds contain only the fixes (no profiling, no debug logging, no files written). -->
     <Profiling Condition="'$(Profiling)' == ''">false</Profiling>
+    <Diagnostic Condition="'$(Diagnostic)' == ''">false</Diagnostic>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(Profiling)' == 'true'">
+  <PropertyGroup Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">
     <DefineConstants>$(DefineConstants);TSB_PROFILING</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Diagnostic)' == 'true'">
+    <DefineConstants>$(DefineConstants);TSB_DIAG</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -48,14 +56,14 @@
     </AssemblyAttribute>
   </ItemGroup>
 
-  <ItemGroup Condition="'$(Profiling)' != 'true'">
+  <ItemGroup Condition="'$(Profiling)' != 'true' Or '$(Diagnostic)' == 'true'">
     <Compile Remove="ProfilerRuntime.cs" />
     <Compile Remove="EventLogWriter.cs" />
     <Compile Remove="Models.cs" />
     <Compile Remove="Diag.cs" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(Profiling)' == 'true'">
+  <ItemGroup Condition="'$(Profiling)' == 'true' And '$(Diagnostic)' != 'true'">
     <Reference Include="Diz.Jobs">
       <HintPath>$(SPTRoot)\BepInEx\interop\Diz.Jobs.dll</HintPath>
       <Private>false</Private>

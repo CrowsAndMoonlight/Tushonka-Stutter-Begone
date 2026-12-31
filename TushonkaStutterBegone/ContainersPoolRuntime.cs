@@ -341,6 +341,7 @@ internal static partial class ContainersPoolRuntime
     // Container loot (SimpleStashPanel shown by the raid ItemsPanel) tracking, used to keep it open across
     // the Gear <-> Health top-level tab switch like the corpse loot panel.
     private static bool _simpleLootShown;
+    private static bool _simpleLootIsFakeStash;
     private static IntPtr _simpleLootPanelKey;
     private static IntPtr _simpleLootItemKey;
 
@@ -378,11 +379,14 @@ internal static partial class ContainersPoolRuntime
         => FeatureAllowed(TsbFeature.KeepPanels) || FeatureAllowed(TsbFeature.KeepHealth) || FeatureAllowed(TsbFeature.KeepCorpse);
 
     // Screen keep / fast-show skips InventoryScreen.Show(full)/UpdateEquipment and therefore relies on the
-    // kept player panels, health panels and Quick Use bar being active too. Folding any of those disables
-    // screen keep as well; HUD, corpse, quest-warning and pool/deferral features stay independent.
+    // kept player panels and health panels being active too. Quick Use bar keep normally must also be
+    // active, except when verified UIFixes handles the bar itself (KeepQuickAccess folded). Folding any
+    // other required feature disables screen keep as well; HUD, corpse, quest-warning and pool/deferral
+    // features stay independent.
     private static bool ScreenKeepAllowed
         => FeatureAllowed(TsbFeature.KeepScreen) && FeatureAllowed(TsbFeature.KeepPanels)
-            && FeatureAllowed(TsbFeature.KeepHealth) && FeatureAllowed(TsbFeature.KeepQuickAccess);
+            && FeatureAllowed(TsbFeature.KeepHealth)
+            && (FeatureAllowed(TsbFeature.KeepQuickAccess) || UIFixesCompat.HandlesQuickAccess);
 
     // Screen warm / player prebuild still work when only the Quick Use bar or health-panel keep is folded
     // (e.g. UIFixes folds quick-access keep): their Shows simply run vanilla during prebuild.
@@ -605,6 +609,7 @@ internal static partial class ContainersPoolRuntime
         _tabSwitchKeepLootFrame = 0;
         _complexKeptForTabSwitch = false;
         _simpleKeptForTabSwitch = false;
+        _simpleLootIsFakeStash = false;
         _urgentCloseUntilFrame = 0;
         _corpseTabHidePending = false;
         _corpseTabHideDelay = 0;
@@ -1000,6 +1005,7 @@ internal static partial class ContainersPoolRuntime
         _simpleKeptFrame = 0;
         _complexPanelShown = false;
         _simpleLootShown = false;
+        _simpleLootIsFakeStash = false;
         _simpleLootPanelKey = IntPtr.Zero;
         _simpleLootItemKey = IntPtr.Zero;
         _playerInventoryControllerKey = IntPtr.Zero;

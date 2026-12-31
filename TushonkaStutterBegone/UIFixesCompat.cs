@@ -17,10 +17,11 @@ namespace TushonkaStutterBegone;
 /// Tyfon.UIFixes). UIFixes registers its patches through SPT ModulePatch, so each Harmony owner is
 /// the patch class name and every patch method lives in the Tyfon.UIFixes assembly.
 /// Overlapping patches on TSB-sensitive classes:
-///  - InventoryShowPatch (postfix on InventoryScreen.Show(full): clears/restores its WindowManager
-///    windows) and InventoryClosePatch (prefix on InventoryScreen.Close: saves windows). TSB's kept
-///    screen close/fast-show would skip Show(full)/Close, so screen keep is disabled while UIFixes
-///    is active and every open/close runs vanilla InventoryScreen.Show(full)/Close.
+///  - InventoryShowPatch (postfix on InventoryScreen.Show(full): in raid clears UIFixes's WindowManager
+///    save list; out of raid restores saved windows one frame later) and InventoryClosePatch (prefix on
+///    InventoryScreen.Close: saves window positions). HarmonyX runs all prefixes and postfixes even when
+///    TSB's prefix skips Show(full)/Close, so in raid UIFixes's Clear()/SaveWindows() still run around
+///    TSB's kept screen; out of raid TSB never keeps the screen. Kept screen close/fast-show stays on.
 ///  - FixVisibilityPatch (prefix on InventoryScreenQuickAccessPanel.SetVisibility, reimplementing
 ///    the quick-bar visibility setting via AnimatedShow/AnimatedHide) + TranslateCommandHackPatch.
 ///    TSB's Quick Use bar keep-alive skips Hide/AnimatedHide/Show(4)/UIInputNode.Close; while
@@ -30,8 +31,8 @@ namespace TushonkaStutterBegone;
 ///    a copied collection to fix the same EFT "Collection was modified" race as TSB's repair
 ///    finalizer), plus GridView/SlotView interaction patches (CanAccept/AcceptItem/highlights/
 ///    tooltips/empty-slot menus). UIFixes's prefix replaces PrepareItems, so TSB's finalizer stays
-///    inert; TSB's pools, prewarm, deferral, HUD keep, panel keep and corpse hold stay active and
-///    are validated with UIFixes in the diagnostic build.
+///    inert; TSB's kept screen, pools, prewarm, deferral, HUD keep, panel keep and corpse hold stay
+///    active and are validated with UIFixes in the diagnostic build.
 ///  - OpenSearchPatch (postfix on SimpleStashPanel.Show; no-op in raid).
 /// Unsupported versions or missing expected patches leave KnownActive false, so CompatGuard's
 /// strict auto-fallback applies.
@@ -59,8 +60,9 @@ internal static class UIFixesCompat
     /// <summary>Feature groups folded while UIFixes compatibility is active (only the Quick Use bar keep).</summary>
     internal static TsbFeature FoldFeatures => KnownActive ? TsbFeature.KeepQuickAccess : TsbFeature.None;
 
-    /// <summary>True while TSB must not use kept InventoryScreen close / fast-show.</summary>
-    internal static bool DisableScreenKeep => KnownActive;
+    /// <summary>True while UIFixes owns Quick Use bar visibility (KeepQuickAccess is folded). Screen
+    /// keep's composite gate accepts this verified shim in place of TSB's own quick-access keep.</summary>
+    internal static bool HandlesQuickAccess => KnownActive;
 
     /// <summary>True for Harmony patches applied from the Tyfon.UIFixes assembly.</summary>
     internal static bool MatchesPatch(string? owner, string? assemblyName)
@@ -117,7 +119,7 @@ internal static class UIFixesCompat
             }
 
             Applied = true;
-            ContainersPoolRuntime.LogNote("compat", $"uifixes: version {ver}, compatibility active (screen kept-close/fast-show off so its InventoryScreen patches run; quick-access keep folded so its SetVisibility override owns visibility; pools/deferral/panel/HUD/corpse keep stay active)");
+            ContainersPoolRuntime.LogNote("compat", $"uifixes: version {ver}, compatibility active (kept screen active; its raid InventoryScreen patches still run around skipped Show/Close; quick-access keep folded so its SetVisibility override owns visibility; pools/deferral/panel/HUD/corpse keep stay active)");
         }
         catch (Exception ex)
         {

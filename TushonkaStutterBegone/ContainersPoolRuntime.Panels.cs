@@ -114,6 +114,7 @@ internal static partial class ContainersPoolRuntime
                 _healthPanelMoved = false;
                 _complexPanelShown = false;
                 _simpleLootShown = false;
+                _simpleLootIsFakeStash = false;
                 _simpleLootPanelKey = IntPtr.Zero;
                 _simpleLootItemKey = IntPtr.Zero;
             }
@@ -174,7 +175,7 @@ internal static partial class ContainersPoolRuntime
     {
         _keepThisClose = false;
         if (_worldEnding) return;
-        if (!ScreenKeepAllowed || ErrorsTripped(GuardFeature.DecideKeep) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || UIFixesCompat.DisableScreenKeep || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
+        if (!ScreenKeepAllowed || ErrorsTripped(GuardFeature.DecideKeep) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || controller == null || _screenKept || _screenKey == IntPtr.Zero) return;
         try
         {
             var screen = controller.Screen;

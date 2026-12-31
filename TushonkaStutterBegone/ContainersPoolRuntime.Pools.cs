@@ -588,6 +588,9 @@ internal static partial class ContainersPoolRuntime
         state = null;
         if (_worldEnding) return false;
         if (!_enabled || !_gridPoolOk || !CompatGuard.Allows(TsbFeature.GridPool)) return false;
+        // Keycard Pouch's pouch layout gets a PouchMapsView attached to its ContainedGridsView that
+        // reparents the GridViews; never hand it a recycled layout (and never record a pool key for it).
+        if (KeycardPouchCompat.IsPouchItem(item)) return false;
         try
         {
             string? key = ComputeGridPoolKey(item, template);
@@ -633,6 +636,27 @@ internal static partial class ContainersPoolRuntime
         {
             var grids = display.containedGridsView;
             if (grids == null || grids.Pointer == IntPtr.Zero || grids.m_CachedPtr == IntPtr.Zero) return false;
+            if (KeycardPouchCompat.ContainsPouchGrids(grids))
+            {
+                // Keycard Pouch's PouchMapsView owns/reparents these GridViews; never pool the layout or
+                // its grid clones. Forget stale tracking entries and let vanilla Close + Destroy run so
+                // PouchMapsView.OnDestroy performs its normal cleanup.
+                GridKeys.Remove(grids.Pointer);
+                try
+                {
+                    var pouchGvs = grids.GridViews;
+                    if (pouchGvs != null)
+                    {
+                        for (int i = 0; i < pouchGvs.Length; i++)
+                        {
+                            var pgv = pouchGvs[i];
+                            if (pgv != null && pgv.Pointer != IntPtr.Zero) GridViewTemplates.Remove(pgv.Pointer);
+                        }
+                    }
+                }
+                catch { }
+                return false;
+            }
             if (!GridKeys.TryGetValue(grids.Pointer, out var key)) return false;
             GridKeys.Remove(grids.Pointer);
 

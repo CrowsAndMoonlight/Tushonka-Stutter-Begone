@@ -218,7 +218,7 @@ internal static partial class ContainersPoolRuntime
     internal static bool TrySkipSimpleStashShow(SimpleStashPanel? panel, CompoundItem? item)
     {
         if (_worldEnding) return false;
-        if (!FeatureAllowed(TsbFeature.KeepPanels) || ErrorsTripped(GuardFeature.SimpleShowSkip) || LootRadiusCompat.DisableSimpleStashTabKeep || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        if (!FeatureAllowed(TsbFeature.KeepPanels) || ErrorsTripped(GuardFeature.SimpleShowSkip) || panel == null || panel.Pointer == IntPtr.Zero) return false;
         try
         {
             if (!_simpleKeptForTabSwitch || !_simpleLootShown || !IsTrackedRaidScreenAlive()) return false;
@@ -226,6 +226,9 @@ internal static partial class ContainersPoolRuntime
             _simpleKeptForTabSwitch = false;
             if (!panel.gameObject.activeSelf) return false;
             if (item == null || item.Pointer == IntPtr.Zero || item.Pointer != _simpleLootItemKey) return false;
+            // LootRadius's nearby-items fake stash reuses the SimpleStashPanel; its own Show/Close must
+            // always run vanilla so its nearby grid refreshes. Real container loot can be kept.
+            if (_simpleLootIsFakeStash || LootRadiusCompat.IsFakeStashItem(item)) return false;
             var ip = _itemsPanelRef;
             if (ip == null || ip._simpleStashPanel == null || ip._simpleStashPanel.Pointer != panel.Pointer) return false;
             if (panel._item == null || panel._item.Pointer != item.Pointer) return false;
@@ -249,6 +252,7 @@ internal static partial class ContainersPoolRuntime
             var ip = _itemsPanelRef;
             if (ip == null || ip._simpleStashPanel == null || ip._simpleStashPanel.Pointer != panel.Pointer) return;
             _simpleLootShown = true;
+            _simpleLootIsFakeStash = LootRadiusCompat.IsFakeStashItem(item);
             _simpleLootPanelKey = panel.Pointer;
             _simpleLootItemKey = item != null ? item.Pointer : IntPtr.Zero;
             _simpleKeptForTabSwitch = false;
@@ -270,7 +274,7 @@ internal static partial class ContainersPoolRuntime
         {
             if (_simpleLootPanelKey != IntPtr.Zero && panel.Pointer == _simpleLootPanelKey)
             {
-                if (!LootRadiusCompat.DisableSimpleStashTabKeep && _inItemsPanelCloseDispose && IsTabSwitchKeepLoot() && _simpleLootShown && IsTrackedRaidScreenAlive()
+                if (!_simpleLootIsFakeStash && _inItemsPanelCloseDispose && IsTabSwitchKeepLoot() && _simpleLootShown && IsTrackedRaidScreenAlive()
                     && panel.gameObject.activeSelf)
                 {
                     _simpleKeptForTabSwitch = true;
@@ -279,6 +283,7 @@ internal static partial class ContainersPoolRuntime
                     return true;
                 }
                 _simpleLootShown = false;
+                _simpleLootIsFakeStash = false;
                 _simpleLootItemKey = IntPtr.Zero;
                 _simpleKeptForTabSwitch = false;
             }

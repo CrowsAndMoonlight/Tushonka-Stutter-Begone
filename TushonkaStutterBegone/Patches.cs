@@ -130,7 +130,9 @@ internal static class Patches
 #endif
     }
 
-    internal static void ItemsPanelShowPrefix(ItemsPanel __instance, CompoundItem lootItem, bool inRaid
+    internal static void ItemsPanelShowPrefix(ItemsPanel __instance, CompoundItem lootItem, bool inRaid,
+        ItemContext sourceContext, InventoryController inventoryController, ItemsPanel.EItemsTab currentTab,
+        SortingTable sortingTable, SimpleStashPanel.EStashSearchAvailability searchAvailability
 #if TSB_PROFILING
         , out CallScope? __state
 #endif
@@ -142,6 +144,7 @@ internal static class Patches
             ContainersPoolRuntime.NoteItemsPanelState(__instance);
             ContainersPoolRuntime.NoteItemsPanelShow(__instance, lootItem, inRaid);
             ContainersPoolRuntime.OnItemsPanelOpenRequest(lootItem, inRaid);
+            LootRadiusCompat.CapturePlainOpen(lootItem, inRaid, sourceContext, inventoryController, currentTab, sortingTable, searchAvailability);
             ContainersPoolRuntime.BeginItemsPanelShow(__instance);
             ContainersPoolRuntime.BeginItemsPanelShowScope();
         }

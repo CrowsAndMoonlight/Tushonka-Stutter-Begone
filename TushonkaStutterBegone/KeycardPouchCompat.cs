@@ -21,10 +21,11 @@ namespace TushonkaStutterBegone;
 /// in the kept panel. PouchSlot.Place's internal RemoveExisting call during a normal Show is never
 /// skipped (flags reset on every Show/Close and the close-skip flag is consumed once).
 /// PouchMapsView attaches to the pouch's ContainedGridsView and reparents its GridViews into its own
-/// map-selector layout, which is incompatible with TSB's layout-pool recycling / GridView-clone pool;
-/// those pools are folded while Keycard Pouch is active. Keep-alive, prewarm, slot pooling and
-/// item-view deferral stay enabled. Unsupported versions or missing methods/patches leave
-/// KnownActive false so CompatGuard's strict auto-fallback applies.
+/// map-selector layout, which is incompatible with TSB's layout-pool recycling / GridView-clone pool
+/// for those grids. TSB's layout/GridView pools stay active and exclude only pouch-owned layouts and
+/// grids (template ID 6a1f0c0e0a11a00000000001 / grid IDs 6a1f0c0e0a11a000000000xx). Keep-alive,
+/// prewarm, slot pooling and item-view deferral stay enabled. Unsupported versions or missing
+/// methods/patches leave KnownActive false so CompatGuard's strict auto-fallback applies.
 /// </summary>
 internal static class KeycardPouchCompat
 {
@@ -32,6 +33,8 @@ internal static class KeycardPouchCompat
     private const string AssemblyName = "KeycardPouch.Client";
     private const string OwnerId = "local.spt.keycardpouch";
     private const string PouchSlotTypeName = "KeycardPouch.PouchSlot";
+    private const string PouchTemplateId = "6a1f0c0e0a11a00000000001";
+    private const string PouchGridIdPrefix = "6a1f0c0e0a11a000000000";
 
     private static bool _checked;
     private static bool _skipPlace;
@@ -49,9 +52,9 @@ internal static class KeycardPouchCompat
     /// </summary>
     internal static bool KnownActive => Detected && Applied;
 
-    /// <summary>Feature groups folded while Keycard Pouch compatibility is active.</summary>
-    internal static TsbFeature FoldFeatures =>
-        KnownActive ? (TsbFeature.GridPool | TsbFeature.GridViewPool) : TsbFeature.None;
+    /// <summary>Feature groups folded while Keycard Pouch compatibility is active: none. The layout
+    /// and GridView pools stay enabled and exclude pouch-owned views/grids at runtime.</summary>
+    internal static TsbFeature FoldFeatures => TsbFeature.None;
 
     /// <summary>True for Harmony patches applied from KeycardPouch.Client (or its GUID owner).</summary>
     internal static bool MatchesPatch(string? owner, string? assemblyName)
@@ -135,12 +138,44 @@ internal static class KeycardPouchCompat
             harmony.Patch(place, prefix: new HarmonyMethod(placePrefix));
             harmony.Patch(removeExisting, prefix: new HarmonyMethod(removePrefix));
             Applied = true;
-            ContainersPoolRuntime.LogNote("compat", $"keycardpouch: version {ver}, shim applied to PouchSlot.Place/RemoveExisting (skip on TSB-skipped ContainersPanel Show/Close); layout + GridView pools folded for compatibility");
+            ContainersPoolRuntime.LogNote("compat", $"keycardpouch: version {ver}, shim applied to PouchSlot.Place/RemoveExisting (skip on TSB-skipped ContainersPanel Show/Close); layout + GridView pools active, pouch grids excluded from pooling");
         }
         catch (Exception ex)
         {
             EnableFallback("exception: " + ex.GetType().Name + ": " + ex.Message);
         }
+    }
+
+    /// <summary>True for the Keycard Pouch item (KeycardPouch's PouchMapsUi attaches PouchMapsView to
+    /// its ContainedGridsView and reparents its GridViews). Such layouts must never be pooled/reused.</summary>
+    internal static bool IsPouchItem(Item? item)
+    {
+        if (!KnownActive || item == null) return false;
+        try { return string.Equals(item.StringTemplateId, PouchTemplateId, StringComparison.Ordinal); }
+        catch { return false; }
+    }
+
+    /// <summary>True when the ContainedGridsView displays pouch map grids (grid IDs start with
+    /// 6a1f0c0e0a11a000000000). Used as a belt-and-suspenders check on the recycle path.</summary>
+    internal static bool ContainsPouchGrids(ContainedGridsView? view)
+    {
+        if (!KnownActive || view == null || view.Pointer == IntPtr.Zero || view.m_CachedPtr == IntPtr.Zero) return false;
+        try
+        {
+            var gvs = view.GridViews;
+            if (gvs == null) return false;
+            for (int i = 0; i < gvs.Length; i++)
+            {
+                var gv = gvs[i];
+                if (gv == null || gv.Pointer == IntPtr.Zero) continue;
+                var grid = gv.Grid;
+                if (grid == null) continue;
+                string id = grid.ID;
+                if (!string.IsNullOrEmpty(id) && id.StartsWith(PouchGridIdPrefix, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        catch { }
+        return false;
     }
 
     internal static void ResetForContainersShow()

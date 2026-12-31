@@ -34,7 +34,7 @@ internal static partial class ContainersPoolRuntime
     {
         bool keep = _keepThisClose;
         _keepThisClose = false;
-        if (_worldEnding || !ScreenKeepAllowed || ErrorsTripped(GuardFeature.KeepScreenClose) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || UIFixesCompat.DisableScreenKeep || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
+        if (_worldEnding || !ScreenKeepAllowed || ErrorsTripped(GuardFeature.KeepScreenClose) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || !keep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         if (screen.Pointer != _screenKey || !IsScreenAlive(screen)) return false;
         try
         {
@@ -103,6 +103,11 @@ internal static partial class ContainersPoolRuntime
 
             _screenKept = true;
             if (HealthyInventoryCompat.Detected) _hiSkipClosePostfix = true;
+            // LootRadius registers its nearby-items panel on ItemsPanel.Show and closes it through the
+            // ItemsPanel.UI disposable on a vanilla inventory close. The kept close skips that Close/UI
+            // dispose, so ask the verified bridge to close the panel now; the next fast-show rebuilds it
+            // at the player's current position.
+            try { LootRadiusCompat.OnKeptScreenClose(); } catch (Exception ex) { LogError("keep-close-lootradius", ex); }
             LogOnce("keep-screen-close", "keep-alive: raid InventoryScreen.Close skipped (screen hidden, kept alive)");
             return true;
         }
@@ -124,7 +129,7 @@ internal static partial class ContainersPoolRuntime
         CompoundItem? lootItem, EInventoryTab tab, IEftSession? session, ItemContext? itemContext, bool showAsGridContent)
     {
         if (_worldEnding) return false;
-            if (!ScreenKeepAllowed || ErrorsTripped(GuardFeature.FastShow) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || UIFixesCompat.DisableScreenKeep || screen == null || screen.Pointer == IntPtr.Zero) return false;
+            if (!ScreenKeepAllowed || ErrorsTripped(GuardFeature.FastShow) || DynamicMapsCompat.NoRootKeepAlive || HealthyInventoryCompat.ScreenKeepDisabled || LiveGearPreviewCompat.ScreenKeepDisabled || LootRadiusCompat.DisableScreenKeep || screen == null || screen.Pointer == IntPtr.Zero) return false;
         try
         {
             CancelScreenWarmForOpen(screen);
@@ -206,6 +211,11 @@ internal static partial class ContainersPoolRuntime
                 // (enabled / show-in-raid / profile / cached model or rebuild).
                 try { LiveGearPreviewCompat.OnFastShow(_itemsPanelRef, _playerEquipmentTabRef); }
                 catch (Exception ex) { LogError("fast-show-lgp", ex); }
+                // TSB skipped InventoryScreen.Show(full)/ItemsPanel.Show, so LootRadius's ItemsPanel.Show
+                // postfix did not run. With the verified 1.6.x bridge, rebuild its nearby-items panel now
+                // for the player's current position (same effect as a vanilla open, without Show(full)).
+                try { LootRadiusCompat.OnFastShow(_itemsPanelRef, itemContext, inventoryController); }
+                catch (Exception ex) { LogError("fast-show-lootradius", ex); }
                 LogOnce("keep-screen-show", "keep-alive: raid InventoryScreen.Show(full) skipped (screen re-activated)");
                 return true;
             }

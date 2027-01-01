@@ -394,7 +394,10 @@ internal static partial class ContainersPoolRuntime
             if (PrewarmPanels.Count == 0)
             {
                 _prewarmScheduled = false;
-                LogInfo($"prewarm: complete, {_prewarmCreated} ContainersPanel slot view(s) built across frames (pool={Pool.Count})");
+#if TSB_DIAG
+                _diagSlotsDoneFrame = Time.frameCount;
+#endif
+                LogInfo($"prewarm: complete, {_prewarmCreated} ContainersPanel slot view(s) built across frames (pool={Pool.Count}, f={Time.frameCount}, deploy={_deployWindowActive})");
                 return;
             }
         }

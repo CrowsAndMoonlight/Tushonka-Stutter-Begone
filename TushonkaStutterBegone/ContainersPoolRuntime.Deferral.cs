@@ -38,6 +38,21 @@ internal static partial class ContainersPoolRuntime
         _slotDeferOk = enabled;
     }
 
+    internal static void EnableUiBlurSuppression(bool enabled)
+    {
+        _uiBlurSuppressOk = enabled;
+    }
+
+    /// <summary>CameraManager.Blur(true) prefix: true skips the original call so the UI blur never turns on.</summary>
+    internal static bool SuppressInventoryBlur()
+    {
+        if (!FeatureAllowed(TsbFeature.DisableUiBlur) || !_uiBlurSuppressOk) return false;
+#if TSB_DIAG
+        _diagBlurSuppressed++;
+#endif
+        return true;
+    }
+
     internal static void EnterLootDeferScope()
     {
         if (_lootDeferScope == 0) _lootDeferImmediateLeft = DeferredImmediateViewsPerOpen;
@@ -63,6 +78,10 @@ internal static partial class ContainersPoolRuntime
         }
         _simpleShowDeferArmed = true;
         EnterLootDeferScope();
+#if TSB_DIAG
+        _diagScopeSimple++;
+        if (_prebuildActive) _diagScopePrebuild++;
+#endif
     }
 
     internal static void ExitSimpleStashShowDefer()
@@ -81,6 +100,10 @@ internal static partial class ContainersPoolRuntime
         if (!_enabled || !deferAllowed || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _containersShowDeferArmed) return;
         _containersShowDeferArmed = true;
         EnterLootDeferScope();
+#if TSB_DIAG
+        _diagScopeContainers++;
+        if (_prebuildActive) _diagScopePrebuild++;
+#endif
         if (_deferAllGridViewsOnce)
         {
             _deferAllGridViewsOnce = false;
@@ -104,6 +127,10 @@ internal static partial class ContainersPoolRuntime
         if (!_enabled || !deferAllowed || (!IsTrackedRaidScreenAlive() && !_prebuildActive) || _equipmentShowDeferArmed) return;
         _equipmentShowDeferArmed = true;
         EnterLootDeferScope();
+#if TSB_DIAG
+        _diagScopeEquipment++;
+        if (_prebuildActive) _diagScopePrebuild++;
+#endif
     }
 
     internal static void ExitEquipmentShowDefer()
@@ -120,23 +147,41 @@ internal static partial class ContainersPoolRuntime
         try
         {
             CancelDeferredItemViewsForGrid(gv.Pointer);
+#if TSB_DIAG
+            _diagImmediateGridKey = IntPtr.Zero;
+#endif
             // LootRadius's fake ReferenceGrid builds its nearby-item views synchronously so the mod's
             // live AddItemView/RemoveItemView updates never race TSB's deferred queue; deferral stays
             // enabled for all normal grids.
             if (LootRadiusCompat.IsFakeGrid(grid)) return;
-            if (_lootDeferScope <= 0) return;
             // Note: SimpleStashPanel container grids (crates/bags/medbags) report magnify=true (their
             // SearchableItemView has a GridViewMagnifier); deferral is safe there too — the deferred
             // GridView.CreateItemView call is the same path EFT uses for items added to an open grid.
             var coll = grid?.ItemCollection;
             int count = 0;
             try { if (coll != null) count = coll.Count; } catch { }
+#if TSB_DIAG
+            if (_lootDeferScope > 0)
+            {
+                _diagGridsInScope++;
+                if (count > 0) _diagGridItemsInScope += count;
+            }
+            else if (_prebuildActive || IsTrackedRaidScreenAlive())
+            {
+                _diagGridsOutOfScope++;
+                if (count > 0) _diagGridItemsOutOfScope += count;
+            }
+#endif
+            if (_lootDeferScope <= 0) return;
             if (count <= 0) return;
             int immediate = Math.Min(count, Math.Max(0, _lootDeferImmediateLeft));
             if (immediate >= count)
             {
                 // Whole grid fits in the per-open in-frame budget: nothing deferred for this grid.
                 _lootDeferImmediateLeft -= count;
+#if TSB_DIAG
+                _diagImmediateGridKey = gv.Pointer;
+#endif
                 return;
             }
             _lootDeferImmediateLeft -= immediate;
@@ -158,6 +203,10 @@ internal static partial class ContainersPoolRuntime
         {
             if (gv != null && _deferWindowGridKey != IntPtr.Zero && gv.Pointer == _deferWindowGridKey)
                 _deferWindowGridKey = IntPtr.Zero;
+#if TSB_DIAG
+            if (gv != null && _diagImmediateGridKey != IntPtr.Zero && gv.Pointer == _diagImmediateGridKey)
+                _diagImmediateGridKey = IntPtr.Zero;
+#endif
         }
         catch (Exception ex)
         {
@@ -173,16 +222,41 @@ internal static partial class ContainersPoolRuntime
     internal static bool TryDeferGridItemView(GridView? gv, Item? item, ItemUiContext? itemUiContext, IItemOwner? itemOwner)
     {
         if (_worldEnding) return false;
+        if (_deferCreatingGridItemView) return false;
         if (!_enabled || !_gridDeferOk || !CompatGuard.Allows(TsbFeature.GridDeferral) || gv == null || item == null) return false;
         try
         {
-            if (_deferWindowGridKey == IntPtr.Zero || gv.Pointer != _deferWindowGridKey) return false;
+            if (_deferWindowGridKey == IntPtr.Zero || gv.Pointer != _deferWindowGridKey)
+            {
+#if TSB_DIAG
+                if (_diagImmediateGridKey != IntPtr.Zero && gv.Pointer == _diagImmediateGridKey)
+                {
+                    _diagGridItemsImmediate++;
+                }
+                else if (_prebuildActive || IsTrackedRaidScreenAlive())
+                {
+                    _diagGridItemViewsOutsideScope++;
+                    LogOnce("diag-grid-outside-scope", $"defer-coverage: grid item view created outside defer scope (grid=0x{gv.Pointer.ToInt64() & 0xFFFFFF:X}, scope={_lootDeferScope}, prebuild={_prebuildActive}, screen={IsTrackedRaidScreenAlive()}, f={Time.frameCount})");
+                }
+#endif
+                return false;
+            }
             if (_deferImmediateLeft > 0)
             {
                 _deferImmediateLeft--;
+#if TSB_DIAG
+                _diagGridItemsImmediate++;
+#endif
                 return false;
             }
-            if (DeferredItemViews.Count >= DeferredItemViewMaxQueue) return false;
+            if (DeferredItemViews.Count >= DeferredItemViewMaxQueue)
+            {
+#if TSB_DIAG
+                _diagGridQueueFull++;
+                LogOnce("diag-grid-queue-full", $"defer-coverage: grid item view queue full, created in-frame (grid=0x{gv.Pointer.ToInt64() & 0xFFFFFF:X}, queued={DeferredItemViews.Count}, f={Time.frameCount})");
+#endif
+                return false;
+            }
             DeferredItemViews.Add(new DeferredItemView
             {
                 GridKey = gv.Pointer,
@@ -191,6 +265,9 @@ internal static partial class ContainersPoolRuntime
                 ItemUiContext = itemUiContext!,
                 ItemOwner = itemOwner!,
             });
+#if TSB_DIAG
+            _diagGridItemsQueued++;
+#endif
             return true;
         }
         catch (Exception ex)
@@ -205,8 +282,18 @@ internal static partial class ContainersPoolRuntime
         if (DeferredItemViews.Count == 0 || gridKey == IntPtr.Zero) return;
         try
         {
+            int removed = 0;
             for (int i = DeferredItemViews.Count - 1; i >= 0; i--)
-                if (DeferredItemViews[i].GridKey == gridKey) DeferredItemViews.RemoveAt(i);
+            {
+                if (DeferredItemViews[i].GridKey == gridKey)
+                {
+                    DeferredItemViews.RemoveAt(i);
+                    removed++;
+                }
+            }
+#if TSB_DIAG
+            _diagDeferredCancelledGrid += removed;
+#endif
         }
         catch (Exception ex) { LogError("defer-cancel", ex); }
     }
@@ -224,16 +311,48 @@ internal static partial class ContainersPoolRuntime
         if (slotView.Pointer == IntPtr.Zero || item.Pointer == IntPtr.Zero) return false;
         try
         {
-            if (_lootDeferScope <= 0) return false;
+#if TSB_DIAG
+            bool diagRaidUi = _prebuildActive || IsTrackedRaidScreenAlive();
+#endif
+            if (_lootDeferScope <= 0)
+            {
+#if TSB_DIAG
+                if (diagRaidUi)
+                {
+                    _diagSlotIconsOutOfScope++;
+                    LogOnce("diag-slot-outside-scope", $"defer-coverage: slot icon created outside defer scope (slot=0x{slotView.Pointer.ToInt64() & 0xFFFFFF:X}, prebuild={_prebuildActive}, screen={IsTrackedRaidScreenAlive()}, f={Time.frameCount})");
+                }
+#endif
+                return false;
+            }
             var type = slotView.GetType();
-            if (type != typeof(SlotView) && type != typeof(SearchableSlotView)) return false;
-            if (DeferredSlotIcons.Count >= DeferredSlotIconMaxQueue) return false;
+            if (type != typeof(SlotView) && type != typeof(SearchableSlotView))
+            {
+#if TSB_DIAG
+                if (diagRaidUi) _diagSlotIconsUnknownType++;
+#endif
+                return false;
+            }
+            if (DeferredSlotIcons.Count >= DeferredSlotIconMaxQueue)
+            {
+#if TSB_DIAG
+                if (diagRaidUi)
+                {
+                    _diagSlotIconQueueFull++;
+                    LogOnce("diag-slot-queue-full", $"defer-coverage: slot icon queue full, created in-frame (slot=0x{slotView.Pointer.ToInt64() & 0xFFFFFF:X}, queued={DeferredSlotIcons.Count}, f={Time.frameCount})");
+                }
+#endif
+                return false;
+            }
             DeferredSlotIcons.Add(new DeferredSlotItemView
             {
                 SlotView = slotView,
                 Item = item,
                 ItemOwner = itemOwner!,
             });
+#if TSB_DIAG
+            if (diagRaidUi) _diagSlotIconsQueued++;
+#endif
             return true;
         }
         catch (Exception ex)
@@ -257,13 +376,23 @@ internal static partial class ContainersPoolRuntime
                     removed++;
                 }
             }
-            if (removed > 0) LogOnce("defer-slot-cancelled", $"defer: SlotView.Close cancelled {removed} pending slot icon(s) before creation");
+            if (removed > 0)
+            {
+#if TSB_DIAG
+                _diagDeferredCancelledSlot += removed;
+#endif
+                LogOnce("defer-slot-cancelled", $"defer: SlotView.Close cancelled {removed} pending slot icon(s) before creation");
+            }
         }
         catch (Exception ex) { LogError("defer-slot-cancel", ex); }
     }
 
     internal static void ClearDeferredItemViews()
     {
+#if TSB_DIAG
+        _diagDeferredClearedGrid += DeferredItemViews.Count;
+        _diagDeferredClearedSlot += DeferredSlotIcons.Count;
+#endif
         if (DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0)
             LogOnce("defer-clear-dropped", $"defer: clear dropped pending views={DeferredItemViews.Count} slotIcons={DeferredSlotIcons.Count}");
         DeferredItemViews.Clear();
@@ -271,6 +400,10 @@ internal static partial class ContainersPoolRuntime
         _deferWindowGridKey = IntPtr.Zero;
         _deferWindowFrame = 0;
         _deferImmediateLeft = 0;
+        _deferCreatingGridItemView = false;
+#if TSB_DIAG
+        _diagImmediateGridKey = IntPtr.Zero;
+#endif
         _lootDeferScope = 0;
         _lootDeferScopeFrame = 0;
         _lootDeferImmediateLeft = 0;
@@ -295,7 +428,9 @@ internal static partial class ContainersPoolRuntime
         string id = e.Item.Id;
         ItemView? existing;
         if (!string.IsNullOrEmpty(id) && e.Grid.ItemViews != null && e.Grid.ItemViews.TryGetValue(id, out existing) && existing != null) return false; // view already exists
-        e.Grid.CreateItemView(e.Item, loc, e.ItemUiContext, e.ItemOwner);
+        _deferCreatingGridItemView = true;
+        try { e.Grid.CreateItemView(e.Item, loc, e.ItemUiContext, e.ItemOwner); }
+        finally { _deferCreatingGridItemView = false; }
         return true;
     }
 
@@ -352,7 +487,13 @@ internal static partial class ContainersPoolRuntime
             }
             if (!_enabled || (DeferredItemViews.Count == 0 && DeferredSlotIcons.Count == 0 && ParkedKills.Count == 0)) return;
             bool preOpenParkedFrame = _parkedRequestFrame > 0 && Time.frameCount == _parkedRequestFrame + 1;
-            if (!preOpenParkedFrame && Time.unscaledDeltaTime * 1000.0 > DeferredItemViewQuietMs) return;
+            if (!preOpenParkedFrame && !BackgroundQuiet)
+            {
+#if TSB_DIAG
+                _diagGateSkipDeferral++;
+#endif
+                return;
+            }
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             // Slot icons first (equipment/container icons), then deferred grid item views (backpack first),
             // then kills of item views parked during an urgent held-corpse teardown.
@@ -360,8 +501,13 @@ internal static partial class ContainersPoolRuntime
             {
                 var e = DeferredSlotIcons[0];
                 DeferredSlotIcons.RemoveAt(0);
-                try { CreateDeferredSlotIcon(ref e); }
+                bool slotCreated = false;
+                try { slotCreated = CreateDeferredSlotIcon(ref e); }
                 catch (Exception ex) { LogError("deferred-slot-create", ex); }
+#if TSB_DIAG
+                if (slotCreated) _diagDeferredSlotCreated++;
+                else _diagDeferredSlotDropped++;
+#endif
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= _deferredItemViewBudgetMs) return;
             }
@@ -370,8 +516,13 @@ internal static partial class ContainersPoolRuntime
                 int last = DeferredItemViews.Count - 1;
                 var e = DeferredItemViews[last];
                 DeferredItemViews.RemoveAt(last);
-                try { CreateDeferredItemView(ref e); }
+                bool gridCreated = false;
+                try { gridCreated = CreateDeferredItemView(ref e); }
                 catch (Exception ex) { LogError("deferred-create", ex); }
+#if TSB_DIAG
+                if (gridCreated) _diagDeferredGridCreated++;
+                else _diagDeferredGridDropped++;
+#endif
                 double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (elapsed >= _deferredItemViewBudgetMs) return;
             }

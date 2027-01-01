@@ -3,7 +3,7 @@ using TushonkaStutterBegone;
 namespace TsbLogicTests;
 
 /// <summary>
-/// Zero-dependency logic tests for the pure compatibility fold policy and feature masks.
+/// Zero-dependency logic tests for the pure compatibility fold policy, feature masks and quiet-frame gate.
 /// Run with: dotnet run --project tests/TsbLogicTests/TsbLogicTests.csproj -c Release
 /// </summary>
 internal static class Program
@@ -16,6 +16,7 @@ internal static class Program
     {
         FeatureMaskTests();
         PolicyTests();
+        QuietGateTests();
 
         Console.WriteLine($"TsbLogicTests: {_passed} passed, {_failed} failed");
         foreach (var f in Failures) Console.WriteLine("  FAIL: " + f);
@@ -24,15 +25,16 @@ internal static class Program
 
     private static void FeatureMaskTests()
     {
-        Test("KeepMask contains exactly the seven keep features", () =>
+        Test("KeepMask contains exactly the eight keep features", () =>
         {
             var keep = TsbFeature.KeepScreen | TsbFeature.KeepHud | TsbFeature.KeepCorpse | TsbFeature.KeepPanels |
-                       TsbFeature.KeepQuickAccess | TsbFeature.KeepHealth | TsbFeature.KeepQuestWarning;
+                       TsbFeature.KeepQuickAccess | TsbFeature.KeepHealth | TsbFeature.KeepQuestWarning | TsbFeature.KeepTasks;
             Eq(FoldPolicy.KeepMask, keep, "KeepMask");
             foreach (var notKeep in new[]
                      {
                          TsbFeature.Prewarm, TsbFeature.GridDeferral, TsbFeature.SlotDeferral,
                          TsbFeature.SlotPool, TsbFeature.GridPool, TsbFeature.GridViewPool, TsbFeature.PrepareRepair,
+                         TsbFeature.DisableUiBlur, TsbFeature.VirtualTasksList,
                      })
                 True((FoldPolicy.KeepMask & notKeep) == TsbFeature.None, "KeepMask must not contain " + notKeep);
         });
@@ -42,7 +44,7 @@ internal static class Program
             Eq(FoldPolicy.DeferralMask, TsbFeature.GridDeferral | TsbFeature.SlotDeferral, "DeferralMask");
             Eq(FoldPolicy.PoolMask, TsbFeature.SlotPool | TsbFeature.GridPool | TsbFeature.GridViewPool | TsbFeature.PrepareRepair, "PoolMask");
             Eq(FoldPolicy.LifecycleFallback, FoldPolicy.KeepMask | TsbFeature.Prewarm | FoldPolicy.DeferralMask, "LifecycleFallback");
-            Eq(FoldPolicy.AllFold, FoldPolicy.LifecycleFallback | FoldPolicy.PoolMask, "AllFold");
+            Eq(FoldPolicy.AllFold, FoldPolicy.LifecycleFallback | FoldPolicy.PoolMask | TsbFeature.DisableUiBlur | TsbFeature.VirtualTasksList, "AllFold");
         });
 
         Test("Feature flags are unique single bits", () =>
@@ -50,9 +52,9 @@ internal static class Program
             var all = new[]
             {
                 TsbFeature.KeepScreen, TsbFeature.KeepHud, TsbFeature.KeepCorpse, TsbFeature.KeepPanels,
-                TsbFeature.KeepQuickAccess, TsbFeature.KeepHealth, TsbFeature.KeepQuestWarning, TsbFeature.Prewarm,
-                TsbFeature.GridDeferral, TsbFeature.SlotDeferral, TsbFeature.SlotPool, TsbFeature.GridPool,
-                TsbFeature.GridViewPool, TsbFeature.PrepareRepair,
+                TsbFeature.KeepQuickAccess, TsbFeature.KeepHealth, TsbFeature.KeepQuestWarning, TsbFeature.KeepTasks,
+                TsbFeature.Prewarm, TsbFeature.GridDeferral, TsbFeature.SlotDeferral, TsbFeature.SlotPool, TsbFeature.GridPool,
+                TsbFeature.GridViewPool, TsbFeature.PrepareRepair, TsbFeature.DisableUiBlur, TsbFeature.VirtualTasksList,
             };
             var seen = new HashSet<int>();
             int union = 0;
@@ -63,7 +65,7 @@ internal static class Program
                 True(seen.Add(bits), "duplicate bit: " + f);
                 union |= bits;
             }
-            True(union == (1 << all.Length) - 1, "all 14 feature bits must be covered");
+            True(union == (1 << all.Length) - 1, "all 17 feature bits must be covered");
             Eq((TsbFeature)union, FoldPolicy.AllFold, "union equals AllFold");
         });
 
@@ -72,7 +74,7 @@ internal static class Program
             foreach (var keep in new[]
                      {
                          TsbFeature.KeepScreen, TsbFeature.KeepHud, TsbFeature.KeepCorpse, TsbFeature.KeepPanels,
-                         TsbFeature.KeepQuickAccess, TsbFeature.KeepHealth, TsbFeature.KeepQuestWarning, TsbFeature.Prewarm,
+                         TsbFeature.KeepQuickAccess, TsbFeature.KeepHealth, TsbFeature.KeepQuestWarning, TsbFeature.KeepTasks, TsbFeature.Prewarm,
                      })
             {
                 True(FoldPolicy.RequiresRaidReset(keep), "keep/prewarm should reset: " + keep);
@@ -81,7 +83,8 @@ internal static class Program
             foreach (var nonKeep in new[]
                      {
                          TsbFeature.GridDeferral, TsbFeature.SlotDeferral, TsbFeature.SlotPool, TsbFeature.GridPool,
-                         TsbFeature.GridViewPool, TsbFeature.PrepareRepair, TsbFeature.None,
+                         TsbFeature.GridViewPool, TsbFeature.PrepareRepair, TsbFeature.DisableUiBlur,
+                         TsbFeature.VirtualTasksList, TsbFeature.None,
                      })
             {
                 True(!FoldPolicy.RequiresRaidReset(nonKeep), "non-keep should not reset: " + nonKeep);
@@ -261,6 +264,136 @@ internal static class Program
             Eq(FoldPolicy.ForMethod("UnityEngine.GameObject", "get_activeSelf"), TsbFeature.KeepPanels, "get_activeSelf");
             Eq(FoldPolicy.ForMethod("UnityEngine.GameObject", "SetActive"), TsbFeature.None, "SetActive");
             Eq(FoldPolicy.ForMethod("UnityEngine.GameObject", "get_activeInHierarchy"), TsbFeature.None, "get_activeInHierarchy");
+        });
+
+        Test("TasksScreen / TasksPanel / TasksFilterManager fold policy", () =>
+        {
+            foreach (var type in new[] { "EFT.UI.TasksScreen", "EFT.UI.TasksScreen+TasksTabController" })
+            {
+                Eq(FoldPolicy.ForMethod(type, "Show"), TsbFeature.KeepTasks, type + ".Show");
+                True(FoldPolicy.HasTypeRule(type), "HasTypeRule " + type);
+            }
+            Eq(FoldPolicy.ForMethod("EFT.UI.TasksPanel", "Show"), TsbFeature.KeepTasks | TsbFeature.VirtualTasksList, "TasksPanel.Show");
+            Eq(FoldPolicy.ForMethod("EFT.UI.TasksPanel", "FilterSort"), TsbFeature.KeepTasks | TsbFeature.VirtualTasksList, "TasksPanel.FilterSort");
+            Eq(FoldPolicy.ForMethod("UI.Tabs.TasksFilterManager", "Validate"), TsbFeature.VirtualTasksList, "TasksFilterManager.Validate");
+            Eq(FoldPolicy.ForMethod("EFT.UI.Quests.MainQuestTabView", "Show"), TsbFeature.KeepTasks, "MainQuestTabView.Show");
+            Eq(FoldPolicy.ForMethod("EFT.UI.ScrollRectNoDrag", "UpdateLayout"), TsbFeature.KeepTasks, "ScrollRectNoDrag.UpdateLayout");
+            Eq(FoldPolicy.ForMethod("EFT.UI.ScrollRectNoDrag", "OnScroll"), TsbFeature.None, "ScrollRectNoDrag.OnScroll");
+            Eq(FoldPolicy.ForMethod("EFT.UI.Quests.MainQuestLinkedItemsListView", "Show"), TsbFeature.KeepTasks, "MainQuestLinkedItemsListView.Show");
+            Eq(FoldPolicy.ForMethod("EFT.UI.QuestObjectivesView", "StartCreateViewListOperation"), TsbFeature.KeepTasks, "QuestObjectivesView.StartCreateViewListOperation");
+            Eq(FoldPolicy.ForMethod("EFT.UI.QuestObjectivesView", "Show"), TsbFeature.None, "QuestObjectivesView.Show");
+            Eq(FoldPolicy.ForMethod("EFT.UI.NotesTaskDescriptionShort", "ClearRewardContainer"), TsbFeature.KeepTasks, "NotesTaskDescriptionShort.ClearRewardContainer");
+            Eq(FoldPolicy.ForMethod("EFT.UI.NotesTaskDescriptionShort", "ShowRewardList"), TsbFeature.KeepTasks, "NotesTaskDescriptionShort.ShowRewardList");
+    Eq(FoldPolicy.ForMethod("EFT.UI.NotesTaskDescriptionShort", "ShowInitialBlock"), TsbFeature.KeepTasks, "NotesTaskDescriptionShort.ShowInitialBlock");
+            Eq(FoldPolicy.ForMethod("EFT.UI.QuestRewardList", "AddRewardView"), TsbFeature.KeepTasks, "QuestRewardList.AddRewardView");
+            Eq(FoldPolicy.ForMethod("EFT.UI.QuestRewardList", "Init"), TsbFeature.None, "QuestRewardList.Init");
+    Eq(FoldPolicy.ForMethod("EFT.UI.StatisticsSpawn", "SpawnStats"), TsbFeature.KeepPanels, "StatisticsSpawn.SpawnStats");
+    Eq(FoldPolicy.ForMethod("EFT.UI.StatisticsSpawn", "CreateVerticalGroup"), TsbFeature.KeepPanels, "StatisticsSpawn.CreateVerticalGroup");
+    Eq(FoldPolicy.ForMethod("EFT.UI.StatGroupView", "Show"), TsbFeature.KeepPanels, "StatGroupView.Show");
+    Eq(FoldPolicy.ForMethod("EFT.UI.OverallScreen", "Show"), TsbFeature.KeepPanels, "OverallScreen.Show");
+    Eq(FoldPolicy.ForMethod("EFT.UI.OverallScreen", "Close"), TsbFeature.KeepPanels, "OverallScreen.Close");
+    True(FoldPolicy.HasTypeRule("EFT.UI.OverallScreen"), "HasTypeRule OverallScreen");
+            True(FoldPolicy.HasTypeRule("EFT.UI.TasksPanel"), "HasTypeRule TasksPanel");
+            True(FoldPolicy.HasTypeRule("UI.Tabs.TasksFilterManager"), "HasTypeRule TasksFilterManager");
+            True(FoldPolicy.HasTypeRule("EFT.UI.Quests.MainQuestTabView"), "HasTypeRule MainQuestTabView");
+            True(FoldPolicy.RequiresRaidReset(TsbFeature.KeepTasks), "Tasks keep fold should reset/tear down kept Tasks UI");
+            True(!FoldPolicy.RequiresRaidReset(TsbFeature.VirtualTasksList), "Tasks virtualization fold must not reset raid UI");
+            True(!FoldPolicy.BlocksDeferral(TsbFeature.KeepTasks), "Tasks keep must not block deferral");
+            True(!FoldPolicy.BlocksDeferral(TsbFeature.VirtualTasksList), "Tasks virtualization must not block deferral");
+        });
+
+        Test("CameraManager.Blur folds only UI blur suppression", () =>
+        {
+            foreach (var mgr in new[] { "EFT.CameraControl.CameraManagerRs", "EFT.CameraControl.CameraManagerMono" })
+            {
+                Eq(FoldPolicy.ForMethod(mgr, "Blur"), TsbFeature.DisableUiBlur, mgr + ".Blur");
+                Eq(FoldPolicy.ForMethod(mgr, "SetCamera"), TsbFeature.None, mgr + ".SetCamera");
+                True(FoldPolicy.HasTypeRule(mgr), "HasTypeRule " + mgr);
+            }
+            const string blur = "RenderStackStructure.ImageEffects.InventoryBlurStructure.InventoryBlur";
+            Eq(FoldPolicy.ForMethod(blur, "Enable"), TsbFeature.DisableUiBlur, "InventoryBlur.Enable");
+            Eq(FoldPolicy.ForMethod(blur, "Disable"), TsbFeature.DisableUiBlur, "InventoryBlur.Disable");
+            True(FoldPolicy.HasTypeRule(blur), "HasTypeRule InventoryBlur");
+            True(!FoldPolicy.RequiresRaidReset(TsbFeature.DisableUiBlur), "UI blur fold must not reset raid UI");
+            True(!FoldPolicy.BlocksDeferral(TsbFeature.DisableUiBlur), "UI blur fold must not block deferral");
+        });
+    }
+
+    private static void QuietGateTests()
+    {
+        Test("Quiet gate: uncapped 150 fps frames pass under the 12 ms floor", () =>
+        {
+            var gate = new QuietFrameGate();
+            bool quiet = false;
+            for (int i = 0; i < 60; i++) quiet = gate.Sample(i, 6.7);
+            True(quiet, "steady 6.7 ms frame should be quiet");
+            True(Math.Abs(gate.BaselineMs - 6.7) < 0.001, "baseline 6.7, got " + gate.BaselineMs);
+            True(Math.Abs(gate.ThresholdMs - 12.0) < 0.001, "threshold floor 12, got " + gate.ThresholdMs);
+            True(gate.Sample(60, 13.0) == false, "13 ms frame exceeds the 12 ms floor");
+        });
+
+        Test("Quiet gate: 60 fps steady frames pass, missed-vsync frames skip with cooldown", () =>
+        {
+            var gate = new QuietFrameGate();
+            bool quiet = false;
+            for (int i = 0; i < 90; i++) quiet = gate.Sample(i, 16.667);
+            True(quiet, "steady 60 fps frame should be quiet");
+            True(Math.Abs(gate.ThresholdMs - 20.0) < 0.01, "60 fps threshold ~20 ms, got " + gate.ThresholdMs);
+            True(!gate.Sample(90, 33.334), "missed vsync frame must not be quiet");
+            True(!gate.Sample(91, 16.667), "first cooldown frame skipped");
+            True(!gate.Sample(92, 16.667), "second cooldown frame skipped");
+            True(gate.Sample(93, 16.667), "normal frame passes after cooldown");
+        });
+
+        Test("Quiet gate: 30 fps steady frames pass, missed-vsync frames skip", () =>
+        {
+            var gate = new QuietFrameGate();
+            bool quiet = false;
+            for (int i = 0; i < 40; i++) quiet = gate.Sample(i, 33.334);
+            True(quiet, "steady 30 fps frame should be quiet");
+            True(Math.Abs(gate.ThresholdMs - 40.0) < 0.01, "30 fps threshold ~40 ms, got " + gate.ThresholdMs);
+            True(!gate.Sample(40, 66.668), "66 ms missed frame must not be quiet");
+        });
+
+        Test("Quiet gate: 120 fps steady frames pass under the floor", () =>
+        {
+            var gate = new QuietFrameGate();
+            bool quiet = false;
+            for (int i = 0; i < 60; i++) quiet = gate.Sample(i, 8.333);
+            True(quiet, "8.33 ms frame should be quiet");
+            True(Math.Abs(gate.ThresholdMs - 12.0) < 0.001, "120 fps threshold floor 12, got " + gate.ThresholdMs);
+        });
+
+        Test("Quiet gate: lone spikes do not raise the baseline", () =>
+        {
+            var gate = new QuietFrameGate();
+            for (int i = 0; i < 120; i++) gate.Sample(i, 6.7);
+            True(!gate.Sample(120, 45.0), "outlier frame is not quiet");
+            for (int i = 121; i < 200; i++) gate.Sample(i, 6.7);
+            True(Math.Abs(gate.BaselineMs - 6.7) < 0.001, "baseline stays ~6.7, got " + gate.BaselineMs);
+            True(Math.Abs(gate.ThresholdMs - 12.0) < 0.001, "threshold stays 12, got " + gate.ThresholdMs);
+        });
+
+        Test("Quiet gate: baseline adapts to a sustained new frame regime", () =>
+        {
+            var gate = new QuietFrameGate();
+            for (int i = 0; i < 300; i++) gate.Sample(i, 6.7);
+            bool quiet = false;
+            for (int i = 300; i < 700; i++) quiet = gate.Sample(i, 16.667);
+            True(quiet, "sustained 60 fps frames should pass after the 2 s window adapts");
+            True(Math.Abs(gate.BaselineMs - 16.667) < 0.01, "adapted baseline ~16.67, got " + gate.BaselineMs);
+            True(gate.ThresholdMs > 19.9 && gate.ThresholdMs < 20.1, "adapted threshold ~20, got " + gate.ThresholdMs);
+        });
+
+        Test("Quiet gate: repeated sample calls for one frame are cached", () =>
+        {
+            var gate = new QuietFrameGate();
+            bool first = gate.Sample(10, 6.7);
+            long samples = gate.Samples;
+            bool second = gate.Sample(10, 99.0);
+            True(first == second, "same frame returns cached result");
+            True(gate.Samples == samples, "same frame is not counted twice");
+            True(Math.Abs(gate.FrameMs - 6.7) < 0.001, "same frame does not overwrite sample");
         });
     }
 

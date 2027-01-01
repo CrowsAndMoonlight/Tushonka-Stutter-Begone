@@ -117,6 +117,128 @@ internal static class TelemetryBridge
 
 internal static partial class ContainersPoolRuntime
 {
+    private static int _diagDeployStartFrame;
+    private static int _diagBlurSuppressed;
+    private static int _diagDeployEndFrame;
+    private static string _diagDeployEndReason = "";
+    private static int _diagSlotsDoneFrame;
+    private static int _diagGridDoneFrame;
+    private static int _diagLayoutDoneFrame;
+    private static int _diagScreenWarmDoneFrame;
+    private static int _diagPrebuildDoneFrame;
+    private static int _diagWarningDoneFrame;
+    private static int _diagCorpseDoneFrame;
+
+    private static int _diagGateSkipDeferral;
+    private static int _diagGateSkipPendingClose;
+    private static int _diagGateSkipCorpseTabHide;
+    private static int _diagGateSkipPrewarmSlots;
+    private static int _diagGateSkipPrewarmGrid;
+    private static int _diagGateSkipScreenWarm;
+    private static int _diagGateSkipPlayerPrebuild;
+    private static int _diagGateSkipQuestWarning;
+    private static int _diagGateSkipCorpsePrewarm;
+
+    private static int _diagScopeSimple;
+    private static int _diagScopeContainers;
+    private static int _diagScopeEquipment;
+    private static int _diagScopeComplex;
+    private static int _diagScopePrebuild;
+    private static int _diagGridsInScope;
+    private static int _diagGridsOutOfScope;
+    private static int _diagGridItemsInScope;
+    private static int _diagGridItemsOutOfScope;
+    private static int _diagGridItemsImmediate;
+    private static IntPtr _diagImmediateGridKey;
+    private static int _diagGridItemsQueued;
+    private static int _diagGridQueueFull;
+    private static int _diagGridItemViewsOutsideScope;
+    private static int _diagSlotIconsQueued;
+    private static int _diagSlotIconsOutOfScope;
+    private static int _diagSlotIconsUnknownType;
+    private static int _diagSlotIconQueueFull;
+    private static int _diagDeferredGridCreated;
+    private static int _diagDeferredGridDropped;
+    private static int _diagDeferredSlotCreated;
+    private static int _diagDeferredSlotDropped;
+    private static int _diagDeferredCancelledGrid;
+    private static int _diagDeferredCancelledSlot;
+    private static int _diagDeferredClearedGrid;
+    private static int _diagDeferredClearedSlot;
+    private static int _diagDeferredFlushedGrid;
+    private static int _diagDeferredFlushedSlot;
+
+    private static void ResetRuntimeDiagnostics()
+    {
+        _diagDeployStartFrame = 0;
+        _diagBlurSuppressed = 0;
+        _diagTasksVanillaShows = 0;
+        _diagTasksFastShows = 0;
+        _diagTasksKeptCloses = 0;
+        _diagVtStarts = 0;
+        _diagVtErrors = 0;
+        _diagVtRestores = 0;
+        _diagVtRowsCreated = 0;
+        _diagVtRowsReused = 0;
+        _diagVtLastVisible = 0;
+        _diagVtLastTotal = 0;
+        _diagVtLastStartMs = 0.0;
+        _diagDeployEndFrame = 0;
+        _diagDeployEndReason = "";
+        _diagSlotsDoneFrame = 0;
+        _diagGridDoneFrame = 0;
+        _diagLayoutDoneFrame = 0;
+        _diagScreenWarmDoneFrame = 0;
+        _diagPrebuildDoneFrame = 0;
+        _diagWarningDoneFrame = 0;
+        _diagCorpseDoneFrame = 0;
+
+        _diagGateSkipDeferral = 0;
+        _diagGateSkipPendingClose = 0;
+        _diagGateSkipCorpseTabHide = 0;
+        _diagGateSkipPrewarmSlots = 0;
+        _diagGateSkipPrewarmGrid = 0;
+        _diagGateSkipScreenWarm = 0;
+        _diagGateSkipPlayerPrebuild = 0;
+        _diagGateSkipQuestWarning = 0;
+        _diagGateSkipCorpsePrewarm = 0;
+
+        _diagScopeSimple = 0;
+        _diagScopeContainers = 0;
+        _diagScopeEquipment = 0;
+        _diagScopeComplex = 0;
+        _diagScopePrebuild = 0;
+        _diagGridsInScope = 0;
+        _diagGridsOutOfScope = 0;
+        _diagGridItemsInScope = 0;
+        _diagGridItemsOutOfScope = 0;
+        _diagGridItemsImmediate = 0;
+        _diagImmediateGridKey = IntPtr.Zero;
+        _diagGridItemsQueued = 0;
+        _diagGridQueueFull = 0;
+        _diagGridItemViewsOutsideScope = 0;
+        _diagSlotIconsQueued = 0;
+        _diagSlotIconsOutOfScope = 0;
+        _diagSlotIconsUnknownType = 0;
+        _diagSlotIconQueueFull = 0;
+        _diagDeferredGridCreated = 0;
+        _diagDeferredGridDropped = 0;
+        _diagDeferredSlotCreated = 0;
+        _diagDeferredSlotDropped = 0;
+        _diagDeferredCancelledGrid = 0;
+        _diagDeferredCancelledSlot = 0;
+        _diagDeferredClearedGrid = 0;
+        _diagDeferredClearedSlot = 0;
+        _diagDeferredFlushedGrid = 0;
+        _diagDeferredFlushedSlot = 0;
+    }
+
+    private static bool DiagFrameInDeploy(int frame)
+    {
+        if (frame <= 0 || _diagDeployStartFrame <= 0 || frame < _diagDeployStartFrame) return false;
+        return _diagDeployEndFrame == 0 ? _deployWindowActive : frame < _diagDeployEndFrame;
+    }
+
     /// <summary>LIVE TSB state returned by the Telemetry `tushonka` snapshot (diagnostic builds only).</summary>
     internal static Dictionary<string, object?> BuildTelemetrySnapshot()
     {
@@ -145,9 +267,41 @@ internal static partial class ContainersPoolRuntime
                 ["lootradius"] = LootRadiusCompat.KnownActive,
                 ["lootradius_bridge"] = LootRadiusCompat.ScreenKeepBridgeAvailable,
                 ["uifixes"] = UIFixesCompat.KnownActive,
+                ["questscreenoptimization"] = QuestScreenOptimizationCompat.KnownActive,
             },
             ["state"] = new Dictionary<string, object?>
             {
+                ["ui_blur_hook_ok"] = _uiBlurSuppressOk,
+                ["ui_blur_suppressed"] = _diagBlurSuppressed,
+                ["tasks_hook_ok"] = _tasksKeepHookOk,
+                ["tasks_built"] = _tasksBuilt,
+                ["tasks_kept"] = _tasksKept,
+                ["tasks_moved"] = _tasksMoved,
+                ["tasks_vanilla_shows"] = _diagTasksVanillaShows,
+                ["tasks_fast_shows"] = _diagTasksFastShows,
+                ["tasks_kept_closes"] = _diagTasksKeptCloses,
+                ["mqv_built"] = _mqvBuilt,
+                ["mqv_kept"] = _mqvKept,
+                ["mqv_vanilla_shows"] = _diagMqvVanillaShows,
+                ["mqv_fast_shows"] = _diagMqvFastShows,
+                ["mqv_kept_closes"] = _diagMqvKeptCloses,
+                ["tp_built"] = _tpBuilt,
+                ["tp_kept"] = _tpKept,
+                ["tp_dirty"] = _tpDirtyOnShow,
+                ["tp_vanilla_shows"] = _diagTpVanillaShows,
+                ["tp_fast_shows"] = _diagTpFastShows,
+                ["tp_kept_closes"] = _diagTpKeptCloses,
+                ["vtasks_hook_ok"] = _tasksVirtualHookOk,
+                ["vtasks_active"] = _virtualTasksList != null,
+                ["vtasks_visible"] = _virtualTasksList?.RowCount ?? 0,
+                ["vtasks_total"] = _virtualTasksList?.TotalCount ?? 0,
+                ["vtasks_starts"] = _diagVtStarts,
+                ["vtasks_errors"] = _diagVtErrors,
+                ["vtasks_restores"] = _diagVtRestores,
+                ["vtasks_rows_created"] = _diagVtRowsCreated,
+                ["vtasks_rows_reused"] = _diagVtRowsReused,
+                ["vtasks_row_pool"] = VirtualTasksList.PooledRowCount,
+                ["vtasks_last_start_ms"] = _diagVtLastStartMs,
                 ["screen_kept"] = _screenKept,
                 ["screen_moved"] = _screenMoved,
                 ["keep_this_close"] = _keepThisClose,
@@ -183,6 +337,80 @@ internal static partial class ContainersPoolRuntime
                 ["slot_queue"] = DeferredSlotIcons.Count,
                 ["slot_creating"] = _deferSlotCreating,
                 ["loot_scope"] = _lootDeferScope,
+            },
+            ["gate"] = new Dictionary<string, object?>
+            {
+                ["frame_ms"] = QuietGate.FrameMs,
+                ["baseline_ms"] = QuietGate.BaselineMs,
+                ["threshold_ms"] = QuietGate.ThresholdMs,
+                ["quiet"] = QuietGate.IsQuiet,
+                ["background_quiet"] = BackgroundQuiet,
+                ["samples"] = QuietGate.Samples,
+                ["passes"] = QuietGate.Passes,
+                ["skips"] = QuietGate.Skips,
+                ["spike_skips"] = QuietGate.SpikeSkips,
+                ["cooldown_skips"] = QuietGate.CooldownSkips,
+                ["skip_deferral"] = _diagGateSkipDeferral,
+                ["skip_pending_close"] = _diagGateSkipPendingClose,
+                ["skip_corpse_tabhide"] = _diagGateSkipCorpseTabHide,
+                ["skip_prewarm_slots"] = _diagGateSkipPrewarmSlots,
+                ["skip_prewarm_grid"] = _diagGateSkipPrewarmGrid,
+                ["skip_screen_warm"] = _diagGateSkipScreenWarm,
+                ["skip_player_prebuild"] = _diagGateSkipPlayerPrebuild,
+                ["skip_quest_warning"] = _diagGateSkipQuestWarning,
+                ["skip_corpse_prewarm"] = _diagGateSkipCorpsePrewarm,
+            },
+            ["deploy"] = new Dictionary<string, object?>
+            {
+                ["active"] = _deployWindowActive,
+                ["elapsed_s"] = _deployWindowElapsed,
+                ["start_frame"] = _diagDeployStartFrame,
+                ["end_frame"] = _diagDeployEndFrame,
+                ["end_reason"] = _diagDeployEndReason,
+                ["slots_done_frame"] = _diagSlotsDoneFrame,
+                ["slots_in_deploy"] = DiagFrameInDeploy(_diagSlotsDoneFrame),
+                ["grid_done_frame"] = _diagGridDoneFrame,
+                ["grid_in_deploy"] = DiagFrameInDeploy(_diagGridDoneFrame),
+                ["layout_done_frame"] = _diagLayoutDoneFrame,
+                ["layout_in_deploy"] = DiagFrameInDeploy(_diagLayoutDoneFrame),
+                ["screen_done_frame"] = _diagScreenWarmDoneFrame,
+                ["screen_in_deploy"] = DiagFrameInDeploy(_diagScreenWarmDoneFrame),
+                ["prebuild_done_frame"] = _diagPrebuildDoneFrame,
+                ["prebuild_in_deploy"] = DiagFrameInDeploy(_diagPrebuildDoneFrame),
+                ["warning_done_frame"] = _diagWarningDoneFrame,
+                ["warning_in_deploy"] = DiagFrameInDeploy(_diagWarningDoneFrame),
+                ["corpse_done_frame"] = _diagCorpseDoneFrame,
+                ["corpse_in_deploy"] = DiagFrameInDeploy(_diagCorpseDoneFrame),
+            },
+            ["deferral_coverage"] = new Dictionary<string, object?>
+            {
+                ["scope_simple"] = _diagScopeSimple,
+                ["scope_containers"] = _diagScopeContainers,
+                ["scope_equipment"] = _diagScopeEquipment,
+                ["scope_complex"] = _diagScopeComplex,
+                ["scope_prebuild"] = _diagScopePrebuild,
+                ["grids_in_scope"] = _diagGridsInScope,
+                ["grids_out_of_scope"] = _diagGridsOutOfScope,
+                ["grid_items_in_scope"] = _diagGridItemsInScope,
+                ["grid_items_out_of_scope"] = _diagGridItemsOutOfScope,
+                ["grid_items_immediate"] = _diagGridItemsImmediate,
+                ["grid_items_queued"] = _diagGridItemsQueued,
+                ["grid_queue_full"] = _diagGridQueueFull,
+                ["grid_item_views_outside_scope"] = _diagGridItemViewsOutsideScope,
+                ["slot_icons_queued"] = _diagSlotIconsQueued,
+                ["slot_icons_out_of_scope"] = _diagSlotIconsOutOfScope,
+                ["slot_icons_unknown_type"] = _diagSlotIconsUnknownType,
+                ["slot_icon_queue_full"] = _diagSlotIconQueueFull,
+                ["deferred_grid_created"] = _diagDeferredGridCreated,
+                ["deferred_grid_dropped"] = _diagDeferredGridDropped,
+                ["deferred_slot_created"] = _diagDeferredSlotCreated,
+                ["deferred_slot_dropped"] = _diagDeferredSlotDropped,
+                ["cancelled_grid"] = _diagDeferredCancelledGrid,
+                ["cancelled_slot"] = _diagDeferredCancelledSlot,
+                ["cleared_grid"] = _diagDeferredClearedGrid,
+                ["cleared_slot"] = _diagDeferredClearedSlot,
+                ["flushed_grid"] = _diagDeferredFlushedGrid,
+                ["flushed_slot"] = _diagDeferredFlushedSlot,
             },
             ["pools"] = new Dictionary<string, object?>
             {

@@ -399,6 +399,9 @@ internal static partial class ContainersPoolRuntime
             panel._containerNamePanel.SetActive(owner.Pointer != inventoryController.Pointer);
             panel._complexPanel.SetActive(true);
             EnterLootDeferScope();
+#if TSB_DIAG
+            _diagScopeComplex++;
+#endif
             try
             {
                 panel._containersPanel.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);

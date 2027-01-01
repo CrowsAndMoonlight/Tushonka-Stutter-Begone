@@ -25,6 +25,9 @@ internal enum TsbFeature
     GridPool = 1 << 11,         // pooled ContainedGridsView layouts + SearchableItemView cleanup interception
     GridViewPool = 1 << 12,     // pooled GridView clones (GeneratedGridsView.Show)
     PrepareRepair = 1 << 13,    // GridView.PrepareItems "Collection was modified" recovery finalizer
+    DisableUiBlur = 1 << 14,    // suppress the RenderStack inventory/UI background blur effect
+    KeepTasks = 1 << 15,        // raid Tasks tab (TasksScreen) kept alive off-canvas across tab switches
+    VirtualTasksList = 1 << 16, // raid TasksPanel quest list (Side/Daily) virtualized to viewport rows
 }
 
 /// <summary>
@@ -38,7 +41,7 @@ internal static class FoldPolicy
 {
     internal const TsbFeature KeepMask =
         TsbFeature.KeepScreen | TsbFeature.KeepHud | TsbFeature.KeepCorpse | TsbFeature.KeepPanels |
-        TsbFeature.KeepQuickAccess | TsbFeature.KeepHealth | TsbFeature.KeepQuestWarning;
+        TsbFeature.KeepQuickAccess | TsbFeature.KeepHealth | TsbFeature.KeepQuestWarning | TsbFeature.KeepTasks;
 
     internal const TsbFeature DeferralMask = TsbFeature.GridDeferral | TsbFeature.SlotDeferral;
 
@@ -49,7 +52,7 @@ internal static class FoldPolicy
     internal const TsbFeature LifecycleFallback = KeepMask | TsbFeature.Prewarm | DeferralMask;
 
     /// <summary>Fallback for an unknown method on UIElement or grid/slot classes.</summary>
-    internal const TsbFeature AllFold = LifecycleFallback | PoolMask;
+    internal const TsbFeature AllFold = LifecycleFallback | PoolMask | TsbFeature.DisableUiBlur | TsbFeature.VirtualTasksList;
 
     // Full type names as reported by Type.FullName in the SPT 5.0.1 interop assemblies.
     internal const string TypeInventoryScreen = "EFT.UI.InventoryScreen";
@@ -73,6 +76,21 @@ internal static class FoldPolicy
     internal const string TypeGeneratedGridsView = "EFT.UI.DragAndDrop.GeneratedGridsView";
     internal const string TypeSearchableItemView = "EFT.UI.DragAndDrop.SearchableItemView";
     internal const string TypeGameObject = "UnityEngine.GameObject";
+    internal const string TypeTasksScreen = "EFT.UI.TasksScreen";
+    internal const string TypeMainQuestTabView = "EFT.UI.Quests.MainQuestTabView";
+    internal const string TypeScrollRectNoDrag = "EFT.UI.ScrollRectNoDrag";
+    internal const string TypeMainQuestLinkedItemsListView = "EFT.UI.Quests.MainQuestLinkedItemsListView";
+    internal const string TypeQuestObjectivesView = "EFT.UI.QuestObjectivesView";
+    internal const string TypeNotesTaskDescriptionShort = "EFT.UI.NotesTaskDescriptionShort";
+    internal const string TypeQuestRewardList = "EFT.UI.QuestRewardList";
+    internal const string TypeStatisticsSpawn = "EFT.UI.StatisticsSpawn";
+    internal const string TypeStatGroupView = "EFT.UI.StatGroupView";
+    internal const string TypeOverallScreen = "EFT.UI.OverallScreen";
+    internal const string TypeTasksPanel = "EFT.UI.TasksPanel";
+    internal const string TypeTasksFilterManager = "UI.Tabs.TasksFilterManager";
+    internal const string TypeCameraManagerRs = "EFT.CameraControl.CameraManagerRs";
+    internal const string TypeCameraManagerMono = "EFT.CameraControl.CameraManagerMono";
+    internal const string TypeInventoryBlur = "RenderStackStructure.ImageEffects.InventoryBlurStructure.InventoryBlur";
 
     /// <summary>
     /// Feature groups folded when an unknown Harmony owner patches <paramref name="methodName"/> on
@@ -143,6 +161,21 @@ internal static class FoldPolicy
             case TypeGeneratedGridsView:
             case TypeSearchableItemView:
             case TypeGameObject:
+            case TypeTasksScreen:
+            case TypeMainQuestTabView:
+            case TypeScrollRectNoDrag:
+            case TypeMainQuestLinkedItemsListView:
+            case TypeQuestObjectivesView:
+            case TypeNotesTaskDescriptionShort:
+            case TypeQuestRewardList:
+            case TypeStatisticsSpawn:
+            case TypeStatGroupView:
+            case TypeOverallScreen:
+            case TypeTasksPanel:
+            case TypeTasksFilterManager:
+            case TypeCameraManagerRs:
+            case TypeCameraManagerMono:
+            case TypeInventoryBlur:
                 return true;
             default:
                 return false;
@@ -311,6 +344,65 @@ internal static class FoldPolicy
             case TypeGameObject:
                 // Only TSB's own get_activeSelf override (ItemsPanel keep-active) depends on this getter.
                 return method == "get_activeSelf" ? TsbFeature.KeepPanels : TsbFeature.None;
+
+            case TypeTasksScreen:
+                // TSB keeps the raid TasksScreen alive off-canvas and fast-shows it.
+                return TsbFeature.KeepTasks;
+
+            case TypeMainQuestTabView:
+                // TSB keeps the raid Tasks Story sub-tab alive off-canvas across sub-tab switches.
+                return TsbFeature.KeepTasks;
+
+            case TypeScrollRectNoDrag:
+                // Story history layout skip is part of the kept Story view path.
+                return method == "UpdateLayout" ? TsbFeature.KeepTasks : TsbFeature.None;
+
+            case TypeMainQuestLinkedItemsListView:
+                // Story linked-item view pooling replaces the private Show(links) overload.
+                return TsbFeature.KeepTasks;
+
+            case TypeQuestObjectivesView:
+                // Side quest objective view pooling hooks StartCreateViewListOperation.
+                return method == "StartCreateViewListOperation" ? TsbFeature.KeepTasks : TsbFeature.None;
+
+            case TypeNotesTaskDescriptionShort:
+                // Side quest reward pooling harvests reward lists/views before ClearRewardContainer
+                // clears them, reuses a pooled QuestRewardList in ShowRewardList and recycles the
+                // initial-equipment reward list ShowInitialBlock builds.
+                return method == "ClearRewardContainer" || method == "ShowRewardList" || method == "ShowInitialBlock" ? TsbFeature.KeepTasks : TsbFeature.None;
+
+            case TypeQuestRewardList:
+                // Side quest reward pooling replaces AddRewardView's per-reward prefab instantiation.
+                return method == "AddRewardView" ? TsbFeature.KeepTasks : TsbFeature.None;
+
+            case TypeStatisticsSpawn:
+                // Inventory Overall tab stats cache parks StatisticsSpawn's layout across Close/SpawnStats.
+                return TsbFeature.KeepPanels;
+
+            case TypeStatGroupView:
+                // Overall stats cache replaces StatGroupView.Show with deferred stat-item row spawning.
+                return method == "Show" ? TsbFeature.KeepPanels : TsbFeature.None;
+
+            case TypeOverallScreen:
+                // Overall tab keep-hidden close/show restore preserves cached stats TMP text and visibility.
+                return method == "Show" || method == "Close" ? TsbFeature.KeepPanels : TsbFeature.None;
+
+            case TypeTasksPanel:
+                // TSB fast-shows TasksScreen and virtualizes the raid TasksPanel quest list.
+                return TsbFeature.KeepTasks | TsbFeature.VirtualTasksList;
+
+            case TypeTasksFilterManager:
+                // Virtual list capture intercepts TasksFilterManager.Validate during TasksPanel.Show.
+                return TsbFeature.VirtualTasksList;
+
+            case TypeCameraManagerRs:
+            case TypeCameraManagerMono:
+                // TSB suppresses the inventory/UI blur by blocking CameraManager.Blur(true, t).
+                return method == "Blur" ? TsbFeature.DisableUiBlur : TsbFeature.None;
+
+            case TypeInventoryBlur:
+                // Unknown mods touching the RenderStack inventory blur effect itself also fold suppression.
+                return TsbFeature.DisableUiBlur;
 
             default:
                 return TsbFeature.None;

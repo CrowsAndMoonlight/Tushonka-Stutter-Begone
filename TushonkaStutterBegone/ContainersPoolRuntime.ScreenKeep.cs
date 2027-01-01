@@ -235,6 +235,8 @@ internal static partial class ContainersPoolRuntime
             }
             catch (Exception ex) { LogError("flush-coroutine", ex); }
 
+            try { TearDownTasksScreen("flush-" + reason); } catch (Exception ex) { LogError("flush-tasks", ex); }
+
             // Close the item panel for real (disposes its subscriptions, deactivates it).
             var ip = _itemsPanelRef;
             if (IsPanelAlive(ip))

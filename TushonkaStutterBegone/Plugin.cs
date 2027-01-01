@@ -40,13 +40,13 @@ public sealed partial class Plugin : BasePlugin
             "General",
             "Prewarm",
             true,
-            "During deployment/idle frames after a raid starts: prebuilds pooled inventory views (slot views, all rig/backpack grid layouts), the raid InventoryScreen / player Gear panels and quest warning off-canvas, and warms the first-close costs, so the first inventory / container / corpse open and close are smoother. Requires restarting the game.");
+            "During the hidden raid deploy countdown (and quiet idle frames after it): prebuilds pooled inventory views (slot views, all rig/backpack grid layouts), the raid InventoryScreen / player Gear panels and quest warning off-canvas, and warms the first-close costs, so the first inventory / container / corpse open and close are smoother. Requires restarting the game.");
         var deferredBudgetCfg = Config.Bind(
             "General",
             "DeferredBudgetMs",
             1.0f,
             new ConfigDescription(
-                "Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame for raid inventory, loot-container and corpse opens (clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
+                "Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame for raid inventory, loot-container and corpse opens (also on hidden deploy-countdown frames for deploy-generated work; clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
                 new AcceptableValueRange<float>(0.2f, 5.0f)));
         var autoFallbackCfg = Config.Bind(
             "Compatibility",
@@ -69,12 +69,47 @@ public sealed partial class Plugin : BasePlugin
         ContainersPoolRuntime.EnableSlotDeferral(
             HookRegistry.IsOk(statuses, "SlotView.CreateItemView")
             && HookRegistry.IsOk(statuses, "SlotView.Close"));
+        ContainersPoolRuntime.EnableUiBlurSuppression(
+            HookRegistry.IsOk(statuses, HookRegistry.DisableUiBlurRsHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.DisableUiBlurMonoHook));
+        ContainersPoolRuntime.EnableTasksKeep(
+            HookRegistry.IsOk(statuses, HookRegistry.TasksShowHook),
+            HookRegistry.IsOk(statuses, HookRegistry.MainQuestTabShowHook));
+        ContainersPoolRuntime.EnableLinkedItemPool(HookRegistry.IsOk(statuses, HookRegistry.LinkedItemsShowHook));
+        ContainersPoolRuntime.EnableObjectiveViewPool(HookRegistry.IsOk(statuses, HookRegistry.ObjectiveTemplateHook));
+        ContainersPoolRuntime.EnableRewardViewPool(
+            HookRegistry.IsOk(statuses, HookRegistry.RewardClearHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.RewardShowListHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.RewardAddHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.RewardInitialBlockHook));
+        ContainersPoolRuntime.EnableOverallStatsCache(
+            HookRegistry.IsOk(statuses, HookRegistry.StatisticsSpawnHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.StatisticsCreateVerticalGroupHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.StatGroupViewShowHook));
+        ContainersPoolRuntime.EnableOverallScreenKeep(
+            HookRegistry.IsOk(statuses, HookRegistry.OverallScreenShowHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.OverallScreenCloseHook));
+        ContainersPoolRuntime.EnableTasksListVirtualization(
+            HookRegistry.IsOk(statuses, HookRegistry.TasksPanelShowHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.TasksFilterValidateHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.TasksFilterSortHook)
+            && HookRegistry.IsOk(statuses, HookRegistry.TasksSortHook));
 
         // Fail-closed gate for the keep-alive/fast-show/prewarm machinery: if any of its hooks failed to
         // apply, none of the keep logic runs and the vanilla Show/Close paths handle everything.
-        // GridView.PrepareItems repair is an independent finalizer safety net and GameObject.get_activeSelf
-        // has its own gate (EnableItemsPanelKeepActive).
-        bool keepHooksOk = HookRegistry.AllOkExcept(statuses, HookRegistry.PrepareRepairHook, HookRegistry.GetActiveSelfHook);
+        // GridView.PrepareItems repair is an independent finalizer safety net, GameObject.get_activeSelf,
+        // TasksScreen.Show, MainQuestTabView.Show and the TasksPanel virtual-list hooks have their own
+        // gates, and CameraManager.Blur is an independent optional visual optimization.
+        bool keepHooksOk = HookRegistry.AllOkExcept(statuses, HookRegistry.PrepareRepairHook, HookRegistry.GetActiveSelfHook,
+            HookRegistry.DisableUiBlurRsHook, HookRegistry.DisableUiBlurMonoHook, HookRegistry.TasksShowHook,
+            HookRegistry.MainQuestTabShowHook, HookRegistry.NotesScrollUpdateLayoutHook, HookRegistry.LinkedItemsShowHook,
+            HookRegistry.ObjectiveTemplateHook,
+            HookRegistry.RewardClearHook, HookRegistry.RewardShowListHook, HookRegistry.RewardAddHook,
+            HookRegistry.RewardInitialBlockHook,
+            HookRegistry.StatisticsSpawnHook, HookRegistry.StatisticsCreateVerticalGroupHook, HookRegistry.StatGroupViewShowHook,
+            HookRegistry.OverallScreenShowHook, HookRegistry.OverallScreenCloseHook,
+            HookRegistry.TasksPanelShowHook, HookRegistry.TasksFilterValidateHook, HookRegistry.TasksFilterSortHook,
+            HookRegistry.TasksSortHook);
         ContainersPoolRuntime.EnableKeepAlive(keepHooksOk);
         HudKeepAliveRuntime.SetHooksOk(keepHooksOk);
 
@@ -106,6 +141,7 @@ public sealed partial class Plugin : BasePlugin
         }
         catch (Exception ex) { ContainersPoolRuntime.LogNote("compat", $"diag simulation init failed: {ex.GetType().Name}: {ex.Message}"); }
         TelemetryBridge.Initialize();
+        DiagQuestProbes.Install(harmony);
 #endif
 
         AddComponent<ModRuntime>();
@@ -149,5 +185,15 @@ public class ModRuntime : MonoBehaviour
         {
             ContainersPoolRuntime.LogError("mod-update", ex);
         }
+    }
+
+    private void LateUpdate()
+    {
+        // Late-frame virtual list viewport refresh (after layout/scroll updates, like QSO's driver).
+        try { ContainersPoolRuntime.LateTick(); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("mod-lateupdate", ex); }
+#if TSB_DIAG
+        DiagQuestProbes.Flush();
+#endif
     }
 }

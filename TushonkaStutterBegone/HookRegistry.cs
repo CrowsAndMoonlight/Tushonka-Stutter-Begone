@@ -1,8 +1,10 @@
 using System.Reflection;
 using EFT;
 using EFT.Achievements;
+using EFT.CameraControl;
 using EFT.HealthSystem;
 using EFT.InventoryLogic;
+using EFT.Notes;
 using EFT.Prestige;
 using EFT.Quests;
 using EFT.UI;
@@ -10,8 +12,10 @@ using EFT.UI.DragAndDrop;
 using EFT.UI.Health;
 using EFT.UI.Insurance;
 using EFT.UI.Quests;
+using EFT.Counters;
 using EFT.UI.Screens;
 using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 
 namespace TushonkaStutterBegone;
@@ -25,6 +29,26 @@ internal static class HookRegistry
 {
     internal const string PrepareRepairHook = "GridView.PrepareItems repair";
     internal const string GetActiveSelfHook = "GameObject.get_activeSelf";
+    internal const string DisableUiBlurRsHook = "CameraManagerRs.Blur";
+    internal const string DisableUiBlurMonoHook = "CameraManagerMono.Blur";
+    internal const string TasksShowHook = "TasksScreen.Show";
+    internal const string MainQuestTabShowHook = "MainQuestTabView.Show";
+    internal const string NotesScrollUpdateLayoutHook = "ScrollRectNoDrag.UpdateLayout";
+    internal const string LinkedItemsShowHook = "MainQuestLinkedItemsListView.Show(links)";
+    internal const string ObjectiveTemplateHook = "QuestObjectivesView.StartCreateViewListOperation";
+    internal const string RewardClearHook = "NotesTaskDescriptionShort.ClearRewardContainer";
+    internal const string RewardShowListHook = "NotesTaskDescriptionShort.ShowRewardList";
+    internal const string RewardAddHook = "QuestRewardList.AddRewardView";
+    internal const string RewardInitialBlockHook = "NotesTaskDescriptionShort.ShowInitialBlock<Quest>";
+    internal const string StatisticsSpawnHook = "StatisticsSpawn.SpawnStats";
+    internal const string StatisticsCreateVerticalGroupHook = "StatisticsSpawn.CreateVerticalGroup";
+    internal const string StatGroupViewShowHook = "StatGroupView.Show";
+    internal const string OverallScreenShowHook = "OverallScreen.Show";
+    internal const string OverallScreenCloseHook = "OverallScreen.Close";
+    internal const string TasksPanelShowHook = "TasksPanel.Show";
+    internal const string TasksFilterValidateHook = "TasksFilterManager.Validate";
+    internal const string TasksFilterSortHook = "TasksPanel.FilterSort";
+    internal const string TasksSortHook = "TasksPanel.Sort";
 
     internal sealed class HookSpec
     {
@@ -108,6 +132,117 @@ internal static class HookRegistry
         new("EquipmentTab.Hide",
             () => AccessTools.Method(typeof(EquipmentTab), "Hide"),
             prefix: nameof(Patches.EquipmentTabHidePrefix),
+            useDefaultFinalizer: false),
+        // Raid inventory Tasks tab keep-alive: first open builds vanilla; switching away is hidden
+        // off-canvas (UI left alive) and the next Show is fast-shown (restored + FilterSort only).
+        new(TasksShowHook,
+            () => AccessTools.Method(typeof(TasksScreen), "Show", new[]
+            {
+                typeof(InventoryController), typeof(QuestController), typeof(IEftSession), typeof(NotesManager),
+                typeof(InventoryScreen.InventoryScreenController), typeof(ItemContext),
+            }),
+            prefix: nameof(Patches.TasksShowPrefix),
+            postfix: nameof(Patches.TasksShowPostfix),
+            useDefaultFinalizer: false),
+        // Raid Tasks Story sub-tab keep-alive: MainQuestTabView is moved off-canvas when switching to
+        // Side/Daily and fast-shown (position restore + ref refresh) instead of rebuilding chapters.
+        new(MainQuestTabShowHook,
+            () => AccessTools.Method(typeof(MainQuestTabView), "Show", new[]
+            {
+                typeof(QuestController), typeof(InventoryController), typeof(EFT.IImageLoader), typeof(bool),
+                typeof(InventoryScreen.InventoryScreenController), typeof(ItemContext),
+            }),
+            prefix: nameof(Patches.MainQuestTabShowPrefix),
+            postfix: nameof(Patches.MainQuestTabShowPostfix),
+            useDefaultFinalizer: false),
+        // Story chapter history: MainQuestNotesListView.Show force-rebuilds layout right before
+        // _scroll.UpdateLayout(); mark that layout rebuilt so ScrollRect skips a redundant
+        // Canvas.ForceUpdateCanvases pass on the chapter click frame.
+        new(NotesScrollUpdateLayoutHook,
+            () => AccessTools.Method(typeof(ScrollRectNoDrag), "UpdateLayout"),
+            prefix: nameof(Patches.NotesScrollUpdateLayoutPrefix),
+            useDefaultFinalizer: false),
+        // Story linked-items list: pool MainQuestLinkedItemView instances instead of destroying and
+        // re-instantiating one per link on every chapter click (public Show subscriptions still run).
+        new(LinkedItemsShowHook,
+            () => AccessTools.Method(typeof(MainQuestLinkedItemsListView), "Show", new[]
+            {
+                typeof(Il2CppSystem.Collections.Generic.IEnumerable<QuestNoteLink>), typeof(IChaptersViewController),
+            }),
+            prefix: nameof(Patches.LinkedItemsShowPrefix),
+            useDefaultFinalizer: false),
+        // Side quest objectives: replace StartCreateViewListOperation with a plain ViewList built
+        // from pooled QuestObjectiveView rows (vanilla predicate/show lambdas, same bindable filter).
+        new(ObjectiveTemplateHook,
+            () => AccessTools.Method(typeof(QuestObjectivesView), "StartCreateViewListOperation"),
+            prefix: nameof(Patches.ObjectiveStartPrefix),
+            useDefaultFinalizer: false),
+        // Side quest rewards: harvest live reward views before ClearRewardContainer destroys the
+        // reward list and reuse pooled reward views from QuestRewardList.AddRewardView.
+        new(RewardClearHook,
+            () => AccessTools.Method(typeof(NotesTaskDescriptionShort), "ClearRewardContainer"),
+            prefix: nameof(Patches.RewardClearPrefix),
+            useDefaultFinalizer: false),
+        new(RewardShowListHook,
+            () => AccessTools.Method(typeof(NotesTaskDescriptionShort), "ShowRewardList"),
+            prefix: nameof(Patches.RewardShowListPrefix),
+            useDefaultFinalizer: false),
+        new(RewardAddHook,
+            () => AccessTools.Method(typeof(QuestRewardList), "AddRewardView"),
+            prefix: nameof(Patches.RewardAddPrefix),
+            useDefaultFinalizer: false),
+        // Vanilla initial-rewards list (ShowInitialBlock) is cleared with DestroyAllChildren instead
+        // of ClearRewardContainer and instantiates a fresh QuestRewardList each time; replace it with
+        // pooled list/views reuse (falls back to vanilla when no pooled list is available).
+        new(RewardInitialBlockHook,
+            () => ResolveQuestShowInitialBlock(),
+            prefix: nameof(Patches.RewardInitialBlockPrefix),
+            useDefaultFinalizer: false),
+        // Inventory Overall tab: park/reuse the spawned stats layout across OverallScreen Show/toggles
+        // instead of destroying and rebuilding it asynchronously on every switch.
+        new(StatisticsSpawnHook,
+            () => AccessTools.Method(typeof(StatisticsSpawn), "SpawnStats"),
+            prefix: nameof(Patches.StatsSpawnPrefix),
+            useDefaultFinalizer: false),
+        new(StatisticsCreateVerticalGroupHook,
+            () => AccessTools.Method(typeof(StatisticsSpawn), "CreateVerticalGroup"),
+            postfix: nameof(Patches.StatsCreateVerticalGroupPostfix),
+            useDefaultFinalizer: false),
+        new(StatGroupViewShowHook,
+            () => AccessTools.Method(typeof(StatGroupView), "Show"),
+            prefix: nameof(Patches.StatGroupShowPrefix),
+            useDefaultFinalizer: false),
+        new(OverallScreenShowHook,
+            () => AccessTools.Method(typeof(OverallScreen), "Show", new[]
+            {
+                typeof(Profile), typeof(IEftSession), typeof(Il2CppReferenceArray<Profile>),
+                typeof(CountersCollection), typeof(InventoryController), typeof(bool), typeof(bool)
+            }),
+            prefix: nameof(Patches.OverallScreenShowPrefix),
+            useDefaultFinalizer: false),
+        new(OverallScreenCloseHook,
+            () => AccessTools.Method(typeof(OverallScreen), "Close"),
+            prefix: nameof(Patches.OverallScreenClosePrefix),
+            useDefaultFinalizer: false),
+        // Raid Tasks sub-tab quest list virtualization (Side/Daily): TasksPanel.Show captures its
+        // quest list right after TasksFilterManager.Validate, builds an empty native ViewList, and
+        // the virtual list creates/reuses only viewport rows; FilterSort/Sort drive the virtual order.
+        new(TasksPanelShowHook,
+            () => AccessTools.Method(typeof(TasksPanel), "Show", new[] { typeof(Il2CppSystem.Func<Quest, bool>) }),
+            prefix: nameof(Patches.TasksPanelShowVirtualPrefix),
+            postfix: nameof(Patches.TasksPanelShowVirtualPostfix),
+            useDefaultFinalizer: false),
+        new(TasksFilterValidateHook,
+            () => AccessTools.Method(typeof(UI.Tabs.TasksFilterManager), "Validate"),
+            postfix: nameof(Patches.TasksFilterValidatePostfix),
+            useDefaultFinalizer: false),
+        new(TasksFilterSortHook,
+            () => AccessTools.Method(typeof(TasksPanel), "FilterSort"),
+            prefix: nameof(Patches.TasksPanelFilterSortPrefix),
+            useDefaultFinalizer: false),
+        new(TasksSortHook,
+            () => AccessTools.Method(typeof(TasksPanel), "Sort", new[] { typeof(Il2CppSystem.Collections.Generic.IComparer<Quest>), typeof(bool) }),
+            prefix: nameof(Patches.TasksPanelSortPrefix),
             useDefaultFinalizer: false),
         new("UIElement.Close",
             () => AccessTools.Method(typeof(UIElement), "Close"),
@@ -230,18 +365,40 @@ internal static class HookRegistry
             () => AccessTools.Method(typeof(MainQuestUnreadWarning), "Close"),
             prefix: nameof(Patches.QuestWarningClosePrefix),
             useDefaultFinalizer: false),
+        // Inventory/UI background blur: CameraManager.Blur(true, t) turns on RenderStack's InventoryBlur
+        // image effect (CameraManagerRs inlines InventoryBlur.Enable, so patching Enable never runs).
+        // Skip the enable call on both camera managers so the blur pass never turns on.
+        new(DisableUiBlurRsHook,
+            () => AccessTools.Method(typeof(CameraManagerRs), "Blur", new[] { typeof(bool), typeof(float) }),
+            prefix: nameof(Patches.CameraManagerBlurPrefix),
+            useDefaultFinalizer: false),
+        new(DisableUiBlurMonoHook,
+            () => AccessTools.Method(typeof(CameraManagerMono), "Blur", new[] { typeof(bool), typeof(float) }),
+            prefix: nameof(Patches.CameraManagerBlurPrefix),
+            useDefaultFinalizer: false),
         new(GetActiveSelfHook,
             () => typeof(GameObject).GetMethod("get_activeSelf", Type.EmptyTypes),
             prefix: nameof(Patches.GetActiveSelfPrefix),
             useDefaultFinalizer: false),
     };
 
+    private static MethodBase? ResolveQuestShowInitialBlock()
+    {
+        var methods = typeof(NotesTaskDescriptionShort).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+        for (int i = 0; i < methods.Length; i++)
+        {
+            var m = methods[i];
+            if (m.Name == "ShowInitialBlock" && m.IsGenericMethodDefinition)
+                return m.MakeGenericMethod(typeof(Quest));
+        }
+        return null;
+    }
+
     /// <summary>
     /// Applies every hook in <see cref="Hooks"/> and returns the per-hook status map ("ok" or an error).
     /// A failed hook never aborts the others; the feature gates decide what stays enabled.
     /// </summary>
-    internal static Dictionary<string, string> ApplyAll(Harmony harmony)
-    {
+    internal static Dictionary<string, string> ApplyAll(Harmony harmony)    {
         var statuses = new Dictionary<string, string>();
         for (int i = 0; i < Hooks.Length; i++) ApplyOne(harmony, statuses, Hooks[i]);
         return statuses;

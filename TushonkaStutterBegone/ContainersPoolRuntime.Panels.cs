@@ -88,6 +88,7 @@ internal static partial class ContainersPoolRuntime
             {
                 CancelScreenWarmForOpen(screen);
                 if (_screenKept) FlushKeptScreen(_screenRef, "retrack");
+                try { TearDownTasksScreen("retrack"); } catch (Exception ex) { LogError("retrack-tasks", ex); }
                 RestoreMovedScreenIfNeeded();
                 RestoreItemsPanelIfNeeded();
                 _screenKey = screen.Pointer;

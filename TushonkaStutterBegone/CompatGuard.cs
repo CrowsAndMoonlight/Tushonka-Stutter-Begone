@@ -329,12 +329,15 @@ internal static class CompatGuard
         if ((mask & TsbFeature.KeepQuickAccess) != 0) parts.Add("quick-access-keep");
         if ((mask & TsbFeature.KeepHealth) != 0) parts.Add("health-keep");
         if ((mask & TsbFeature.KeepQuestWarning) != 0) parts.Add("quest-warning-keep");
+        if ((mask & TsbFeature.KeepTasks) != 0) parts.Add("tasks-keep");
+        if ((mask & TsbFeature.VirtualTasksList) != 0) parts.Add("tasks-list-virtualize");
         if ((mask & TsbFeature.Prewarm) != 0) parts.Add("prewarm");
         if ((mask & FoldPolicy.DeferralMask) != 0) parts.Add("deferral");
         if ((mask & TsbFeature.SlotPool) != 0) parts.Add("slot-pool");
         if ((mask & TsbFeature.GridPool) != 0) parts.Add("layout-pool");
         if ((mask & TsbFeature.GridViewPool) != 0) parts.Add("gridview-pool");
         if ((mask & TsbFeature.PrepareRepair) != 0) parts.Add("prepare-repair");
+        if ((mask & TsbFeature.DisableUiBlur) != 0) parts.Add("ui-blur-suppress");
         return parts.Count == 0 ? "none" : string.Join(", ", parts);
     }
 

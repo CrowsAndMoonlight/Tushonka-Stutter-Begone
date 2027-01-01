@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   logic-tests:
-    name: Pure-logic tests (FeatureModel/FoldPolicy)
+    name: Pure-logic tests (FeatureModel/FoldPolicy/QuietFrameGate)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -24,6 +24,6 @@ jobs:
 
       # The mod build itself needs SPT 5.0.1 interop assemblies (Assembly-CSharp, BepInEx, Harmony,
       # UnityEngine), which are not distributable; CI runs the zero-dependency pure-logic tests that
-      # compile FeatureModel.cs directly (TsbFeature masks + FoldPolicy method/class rules).
+      # compile FeatureModel.cs/QuietFrameGate.cs directly (TsbFeature masks, FoldPolicy rules, quiet-frame gate).
       - name: Run logic tests
         run: dotnet run --project tests/TsbLogicTests/TsbLogicTests.csproj -c Release

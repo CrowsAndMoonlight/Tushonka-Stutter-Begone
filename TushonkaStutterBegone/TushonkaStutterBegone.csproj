@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>TushonkaStutterBegone</AssemblyName>
     <RootNamespace>TushonkaStutterBegone</RootNamespace>
-    <VersionPrefix>2.6.0</VersionPrefix>
+    <VersionPrefix>2.9.0</VersionPrefix>
     <Version Condition="'$(Diagnostic)' == 'true'">$(VersionPrefix)-diag</Version>
     <Version Condition="'$(Diagnostic)' != 'true'">$(VersionPrefix)</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -100,6 +100,10 @@
     </Reference>
     <Reference Include="Il2Cppmscorlib">
       <HintPath>$(SPTRoot)\BepInEx\interop\Il2Cppmscorlib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppSystem.Core">
+      <HintPath>$(SPTRoot)\BepInEx\interop\Il2CppSystem.Core.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="Comfort">

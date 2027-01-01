@@ -33,7 +33,12 @@ internal static partial class ContainersPoolRuntime
 {
     private const int PrewarmDelayFrames = 3;
     private const int PrewarmSearchLimitFrames = 300;
-    private const float PrewarmFrameBudgetMs = 12.0f;
+    // Shared cap-agnostic quiet-frame gate (QuietFrameGate.cs). The raid deploy countdown is a hidden
+    // window, so prewarm and deploy-generated background work may ignore the quiet check until it ends.
+    private const double DeployWindowSeconds = 10.0;
+    private static readonly QuietFrameGate QuietGate = new();
+    private static bool _deployWindowActive;
+    private static double _deployWindowElapsed;
 
     private sealed class PooledEntry
     {
@@ -54,7 +59,6 @@ internal static partial class ContainersPoolRuntime
     private static readonly Queue<IntPtr> PendingClose = new();
     private static int _pendingCloseDelayFrames;
     private const int PendingCloseDelayFrames = 2;
-    private const float DeferredCloseQuietMs = 8.8f;
     // Heavy searchable slot views (rig/backpack full of items) are torn down by killing their grid item
     // views in small time-budgeted chunks across idle frames instead of closing 30+ item views at once.
     private const double DeferredKillBudgetMs = 1.25;
@@ -84,7 +88,10 @@ internal static partial class ContainersPoolRuntime
     private static readonly List<DeferredSlotItemView> DeferredSlotIcons = new();
     private static bool _slotDeferOk;
     private static bool _deferSlotCreating;
+    private static bool _deferCreatingGridItemView;
     private const int DeferredSlotIconMaxQueue = 64;
+    // Independent optional hook gate for the RenderStack inventory/UI blur suppression.
+    private static bool _uiBlurSuppressOk;
     // Item views detached from pooled slot grids during an urgent held-corpse teardown: instead of killing
     // every one synchronously before the next corpse opens, they are parked (deactivated, detached from the
     // grid) and killed on following quiet frames via ItemView.Kill.
@@ -109,7 +116,6 @@ internal static partial class ContainersPoolRuntime
     private const int DeferredItemViewMaxQueue = 160;
     private const double DefaultDeferredItemViewBudgetMs = 1.0;
     private static double _deferredItemViewBudgetMs = DefaultDeferredItemViewBudgetMs;
-    private const float DeferredItemViewQuietMs = 12.0f;
 
     private struct DeferredItemView
     {
@@ -150,8 +156,10 @@ internal static partial class ContainersPoolRuntime
         ComplexShowEnter, FastComplexShow, ComplexShowPost, ComplexUnconfigureSkip, KeepComplexClose,
         KeepEquipmentShow, KeepEquipmentHide, KeepEquipmentClose,
         HudKeepHide, HudKeepShow,
+        TasksShow, TasksShowPost, TasksClose,
+        TasksListVirtual,
     }
-    private const int GuardFeatureCount = (int)GuardFeature.HudKeepShow + 1;
+    private const int GuardFeatureCount = (int)GuardFeature.TasksListVirtual + 1;
     private static readonly int[] FeatureErrorCounts = new int[GuardFeatureCount];
     private static readonly bool[] FeatureTripped = new bool[GuardFeatureCount];
     private static int _errorTotalSinceReset;
@@ -386,6 +394,33 @@ internal static partial class ContainersPoolRuntime
     private static bool PrewarmScreenAllowed
         => FeatureAllowed(TsbFeature.Prewarm) && FeatureAllowed(TsbFeature.KeepScreen) && FeatureAllowed(TsbFeature.KeepPanels);
 
+    // Background work (deferred views, deferred teardown, prewarm) runs only on frames that are quiet
+    // relative to the observed frame baseline, or anywhere inside the hidden deploy countdown window.
+    private static bool BackgroundQuiet => _deployWindowActive || QuietGate.IsQuiet;
+
+    private static void StartDeployWindow()
+    {
+        _deployWindowActive = true;
+        _deployWindowElapsed = 0.0;
+#if TSB_DIAG
+        _diagDeployStartFrame = Time.frameCount;
+        _diagDeployEndFrame = 0;
+        _diagDeployEndReason = "";
+        LogNote("deploy", $"window start f={Time.frameCount}");
+#endif
+    }
+
+    private static void EndDeployWindow(string reason)
+    {
+        if (!_deployWindowActive) return;
+        _deployWindowActive = false;
+#if TSB_DIAG
+        _diagDeployEndFrame = Time.frameCount;
+        _diagDeployEndReason = reason;
+        LogNote("deploy", $"window end f={Time.frameCount} reason={reason} elapsed={_deployWindowElapsed:F2}s slots={_diagSlotsDoneFrame} grid={_diagGridDoneFrame} layout={_diagLayoutDoneFrame} screen={_diagScreenWarmDoneFrame} prebuild={_diagPrebuildDoneFrame} warning={_diagWarningDoneFrame} corpse={_diagCorpseDoneFrame}");
+#endif
+    }
+
     internal static bool HudKeepAllowed => FeatureAllowed(TsbFeature.KeepHud);
 
     internal static bool ErrorsTripped(GuardFeature feature) => FeatureTripped[(int)feature];
@@ -461,6 +496,11 @@ internal static partial class ContainersPoolRuntime
                 LogNote("keep-alive", "state sweep: tracked player EquipmentTab is dead");
                 _playerEquipmentTabAlive = false;
             }
+            if ((_tasksScreenKey != IntPtr.Zero || _tasksBuilt || _tasksKept || _tasksMoved) && !IsTasksAlive(_tasksScreenRef))
+            {
+                LogNote("keep-alive", "state sweep: tracked TasksScreen is dead -> clear");
+                ClearTasksTracking();
+            }
         }
         catch (Exception ex) { LogError("state-sweep", ex); }
     }
@@ -485,6 +525,7 @@ internal static partial class ContainersPoolRuntime
             || _corpsePrewarmPending || _screenMoved || _screenKept || _itemsPanelMoved
             || _equipTabMoved || _healthParamsMoved || _healthPanelMoved || _complexPanelMoved
             || _screenWarmMoved || _screenWarmState != 0 || _playerPrebuildState != 0
+            || _tasksScreenKey != IntPtr.Zero || _tasksBuilt || _tasksKept || _tasksMoved
             || _prewarmScheduled || _gridPrewarmPending || _corpsePrewarmPending || _worldRef != null;
     }
 
@@ -556,7 +597,15 @@ internal static partial class ContainersPoolRuntime
             // clear the deferred queues (rare late-detection path only; normal detection happens in the menu).
             if ((deferralBlocked || willReset) && (DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0))
                 FlushDeferredItemViews();
-            if (!willReset) return;
+            if (!willReset)
+            {
+                if ((added & TsbFeature.VirtualTasksList) != 0)
+                {
+                    try { RestoreVirtualTasksToStock("compat-fallback"); }
+                    catch (Exception ex) { LogError("compat-fallback-vtasks", ex); }
+                }
+                return;
+            }
             var trackedWorld = _worldRef;
             LogNote("world", "compat auto-fallback -> full raid-scope reset (falling back to vanilla paths)");
             ResetPlayerStateInternal("compat-fallback");
@@ -616,11 +665,14 @@ internal static partial class ContainersPoolRuntime
         RestoreMovedEquipmentTabIfNeeded();
         RestoreAuxPanelsIfNeeded();
         RestoreComplexPanelIfNeeded();
+        try { ResetVirtualTasksRuntime("reset-" + reason); } catch (Exception ex) { LogError("reset-vtasks-" + reason, ex); }
 
         // 2. Corpse loot UI (held / prewarmed / tracked ComplexStashPanel + TSB EquipmentTab clone).
         try { TearDownCorpseUiForReset(reason); } catch (Exception ex) { LogError("reset-corpse-" + reason, ex); }
 
         // 3. Raid InventoryScreen, player ItemsPanel and every child panel TSB kept alive.
+        try { ClearOverallStatsCache(); } catch (Exception ex) { LogError("reset-overall-" + reason, ex); }
+        try { ResetOverallStatsPrewarm(); } catch (Exception ex) { LogError("reset-overall-prewarm-" + reason, ex); }
         try { ClosePlayerUiForReset(reason); } catch (Exception ex) { LogError("reset-player-" + reason, ex); }
 
         // 4. Pooled slot views still waiting for their deferred close: close them now so none stays active
@@ -846,6 +898,10 @@ internal static partial class ContainersPoolRuntime
             try { warning = trackedScreen._unreadQuestWarning; } catch { }
         }
 
+        // Kept raid Tasks tab: restore its canvas position and let vanilla Close dispose its UI/views
+        // before the screen's own UI is disposed below.
+        try { TearDownTasksScreen("reset-" + reason); } catch (Exception ex) { LogError("reset-tasks-" + reason, ex); }
+
         // Deploy-prebuild quest warning: close it before its shown state could persist into the next raid.
         if (warning != null && IsAliveComp(warning) && _prebuildWarningState == 1 && _prebuiltQuestWarningKey != IntPtr.Zero && warning.Pointer == _prebuiltQuestWarningKey)
         {
@@ -962,6 +1018,12 @@ internal static partial class ContainersPoolRuntime
     /// <summary>Clears all raid-scoped tracking fields, queues and pools. Does not touch _worldEnding.</summary>
     private static void ClearTrackedState()
     {
+        QuietGate.Reset();
+        _deployWindowActive = false;
+        _deployWindowElapsed = 0.0;
+#if TSB_DIAG
+        ResetRuntimeDiagnostics();
+#endif
         ClearGridPool(true);
         ClearGridViewPool(true);
         ClearDeferredItemViews();
@@ -1012,6 +1074,8 @@ internal static partial class ContainersPoolRuntime
         _raidClosing = false;
         _gearTabActive = true;
         _tabShowSkipped = false;
+        ClearTasksTracking();
+        ClearVirtualTasksTracking();
 
         _screenKey = IntPtr.Zero;
         _itemsPanelKey = IntPtr.Zero;
@@ -1045,6 +1109,7 @@ internal static partial class ContainersPoolRuntime
         _corpsePrewarmStartFrame = 0;
         _deferAllGridViewsOnce = false;
         _deferSlotCreating = false;
+        _deferCreatingGridItemView = false;
         _equipTabMoved = false;
         _equipTabHomeLocalPos = default;
         _complexPanelMoved = false;
@@ -1164,6 +1229,7 @@ internal static partial class ContainersPoolRuntime
         _corpsePrewarmStep = 0;
         _corpsePrewarmPanel = null;
         _corpsePrewarmStartFrame = Time.frameCount;
+        StartDeployWindow();
     }
 
     internal static void Tick()
@@ -1183,6 +1249,12 @@ internal static partial class ContainersPoolRuntime
         // Between raid-world teardown cleanup and the next world start (menus, hideout): no tracking, no
         // deferred work, no prewarms. State is re-armed by OnWorldStarted.
         if (_worldEnding) return;
+        QuietGate.Sample(Time.frameCount, Time.unscaledDeltaTime * 1000.0);
+        if (_deployWindowActive)
+        {
+            _deployWindowElapsed += Time.unscaledDeltaTime;
+            if (_deployWindowElapsed >= DeployWindowSeconds) EndDeployWindow("timer");
+        }
         // Circuit breaker: once a feature trips (or too many failures pile up), run a full raid-scope
         // reset on the next frame so every off-canvas root / kept panel returns to the vanilla state.
         if (_suspendResetPending)
@@ -1199,7 +1271,8 @@ internal static partial class ContainersPoolRuntime
         if ((Time.frameCount & 7) == 0
             && (_screenKept || _screenMoved || _itemsPanelMoved || _equipTabMoved || _healthParamsMoved
                 || _healthPanelMoved || _complexPanelMoved || _corpseHeld || _complexPanelKey != IntPtr.Zero
-                || _screenWarmMoved || _playerEquipmentTabAlive))
+                || _screenWarmMoved || _playerEquipmentTabAlive || _tasksScreenKey != IntPtr.Zero
+                || _tasksBuilt || _tasksKept || _tasksMoved))
             SweepDeadTrackedObjects();
         // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.
         if (_fakeInactiveItemsPanel != IntPtr.Zero && Time.frameCount > _fakeInactiveFrame + 1)
@@ -1217,9 +1290,16 @@ internal static partial class ContainersPoolRuntime
         // in raid) until the next ItemsPanel.Show consumes it, or a normal Hide/Show/reset clears it.
         TickPendingClose();
         TickDeferredItemViews();
+        TickRewardFillJobs();
+        TickObjectiveFillJobs();
+        TickOverallStatsCache();
+        TickStatRowFillJobs();
         TickCorpsePrewarm();
         TickGridPrewarm();
+        TickQuestRuntimeWarm();
+        TickQuestPrewarm();
         TickScreenWarm();
+        TickOverallScreenPrewarm();
         TickPlayerPrebuild();
         if (!_prewarmEnabled || !_prewarmScheduled) return;
         if (!FeatureAllowed(TsbFeature.Prewarm) || !FeatureAllowed(TsbFeature.SlotPool)) { _prewarmScheduled = false; return; }
@@ -1231,7 +1311,13 @@ internal static partial class ContainersPoolRuntime
 
         try
         {
-            if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+            if (!BackgroundQuiet)
+            {
+#if TSB_DIAG
+                _diagGateSkipPrewarmSlots++;
+#endif
+                return;
+            }
 
             if (PrewarmPanels.Count == 0)
             {

@@ -2,6 +2,7 @@ using EFT;
 using EFT.Achievements;
 using EFT.HealthSystem;
 using EFT.InventoryLogic;
+using EFT.Notes;
 using EFT.Prestige;
 using EFT.Quests;
 using EFT.UI;
@@ -253,17 +254,191 @@ internal static class Patches
     }
 
 
+    internal static bool TasksShowPrefix(
+        TasksScreen __instance, InventoryController inventoryController, QuestController questController,
+        IEftSession session, NotesManager notesManager, InventoryScreen.InventoryScreenController screenController,
+        ItemContext sourceContext, out bool __state)
+    {
+        try
+        {
+            return ContainersPoolRuntime.TasksShowPrefix(
+                __instance, inventoryController, questController, session, notesManager, screenController, sourceContext, out __state);
+        }
+        catch (Exception ex)
+        {
+            ContainersPoolRuntime.LogError("tasks-show", ex);
+            __state = false;
+            return true;
+        }
+    }
+
+    internal static void TasksShowPostfix(TasksScreen __instance, bool __runOriginal, bool __state)
+    {
+        if (!__runOriginal && !__state) return; // foreign prefix skipped Show
+        if (__state) return; // TSB fast-show skipped the original Show
+        try { ContainersPoolRuntime.OnTasksShowFinished(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.TasksShowPost, ex); }
+    }
+
+    internal static bool TasksPanelShowVirtualPrefix(
+        TasksPanel __instance, Il2CppSystem.Func<Quest, bool> questsAdditionalFilter, out bool __state)
+    {
+        try { return ContainersPoolRuntime.TasksPanelShowVirtualPrefix(__instance, questsAdditionalFilter, out __state); }
+        catch (Exception ex)
+        {
+            ContainersPoolRuntime.LogError("vt-show", ex);
+            __state = false;
+            return true;
+        }
+    }
+
+    internal static void TasksPanelShowVirtualPostfix(
+        TasksPanel __instance, Il2CppSystem.Func<Quest, bool> questsAdditionalFilter, bool __runOriginal, bool __state)
+    {
+        try { ContainersPoolRuntime.TasksPanelShowVirtualPostfix(__instance, questsAdditionalFilter, __runOriginal, __state); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("vt-show-post", ex); }
+    }
+
+    internal static void TasksFilterValidatePostfix(UI.Tabs.TasksFilterManager __instance)
+    {
+        try { ContainersPoolRuntime.OnTasksFilterValidate(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("vt-validate", ex); }
+    }
+
+    internal static bool TasksPanelFilterSortPrefix(TasksPanel __instance)
+    {
+        try { return ContainersPoolRuntime.TasksPanelFilterSortPrefix(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("vt-filtersort", ex); return true; }
+    }
+
+    internal static bool TasksPanelSortPrefix(
+        TasksPanel __instance, Il2CppSystem.Collections.Generic.IComparer<Quest> comparer, bool sortAscend)
+    {
+        try { return ContainersPoolRuntime.TasksPanelSortPrefix(__instance, comparer, sortAscend); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("vt-sort", ex); return true; }
+    }
+
     internal static bool UiElementClosePrefix(UIElement __instance)
     {
         try
         {
+            if (ContainersPoolRuntime.TryKeepStatisticsSpawnOnClose(__instance)) return false;
+            if (ContainersPoolRuntime.TryKeepQuestSubViewOnClose(__instance)) return false;
+            ContainersPoolRuntime.OnTasksPanelClosing(__instance);
             if (ContainersPoolRuntime.TrySkipTrackedItemsPanelClose(__instance)) return false;
             if (ContainersPoolRuntime.TryFakeCloseItemsPanel(__instance)) return false;
             if (ContainersPoolRuntime.TrySkipPlayerHealthParamsClose(__instance)) return false;
             if (ContainersPoolRuntime.TrySkipPlayerHealthPanelClose(__instance)) return false;
+            if (ContainersPoolRuntime.TryKeepTasksOnClose(__instance)) return false;
             return !ContainersPoolRuntime.TrySkipPlayerEquipmentClose(__instance);
         }
         catch (Exception ex) { ContainersPoolRuntime.LogError("uielement-close", ex); return true; }
+    }
+
+    internal static bool MainQuestTabShowPrefix(
+        MainQuestTabView __instance,
+        QuestController questController,
+        InventoryController itemController,
+        IImageLoader imageLoader,
+        bool showUnread,
+        InventoryScreen.InventoryScreenController screenController,
+        ItemContext sourceContext)
+    {
+        try
+        {
+            return ContainersPoolRuntime.MainQuestTabShowPrefix(
+                __instance, questController, itemController, imageLoader, showUnread, screenController, sourceContext);
+        }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("mqv-show-prefix", ex); return true; }
+    }
+
+    internal static bool ObjectiveStartPrefix(
+        QuestObjectivesView __instance,
+        ConditionCollection? conditions,
+        ref Il2CppSystem.Threading.Tasks.Task<ViewList<Condition, QuestObjectiveView>>? __result)
+    {
+        try { return ContainersPoolRuntime.ObjectiveStartOperationPrefix(__instance, conditions, ref __result); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("quest-obj-start-prefix", ex); return true; }
+    }
+
+    internal static void RewardClearPrefix(GameObject container)
+    {
+        try { ContainersPoolRuntime.HarvestRewardContainer(container); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("reward-harvest-prefix", ex); }
+    }
+
+    internal static bool RewardShowListPrefix(
+        NotesTaskDescriptionShort __instance,
+        GameObject? container,
+        string? title,
+        Il2CppSystem.Collections.Generic.IReadOnlyList<QuestReward>? rewards,
+        bool showUnknown)
+    {
+        try { return ContainersPoolRuntime.TryShowRewardList(__instance, container, title, rewards, showUnknown); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("reward-list-prefix", ex); return true; }
+    }
+
+    internal static bool RewardAddPrefix(QuestRewardList __instance, QuestReward reward, bool showUnknown, bool isStartRewards)
+    {
+        try { return !ContainersPoolRuntime.TryReuseRewardView(__instance, reward, showUnknown, isStartRewards); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("reward-reuse-prefix", ex); return true; }
+    }
+
+    internal static bool RewardInitialBlockPrefix(NotesTaskDescriptionShort __instance, Quest conditional, bool show)
+    {
+        try { return !ContainersPoolRuntime.TryShowInitialBlock(__instance, conditional, show); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("reward-initials-prefix", ex); return true; }
+    }
+
+    internal static bool StatsSpawnPrefix(StatisticsSpawn __instance, EFT.Profile profile, EFT.Counters.CountersCollection counters, StatisticsSpawn.EStatisticsType type)
+    {
+        try { return ContainersPoolRuntime.StatsSpawnPrefix(__instance, profile, counters, type); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("overall-spawn-prefix", ex); return true; }
+    }
+
+    internal static void StatsCreateVerticalGroupPostfix(StatisticsSpawn __instance, GameObject __result)
+    {
+        try { ContainersPoolRuntime.OnOverallStatsVerticalGroupCreated(__result); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("overall-vgroup-postfix", ex); }
+    }
+
+    internal static bool StatGroupShowPrefix(StatGroupView __instance, EFT.UI.SessionEnd.SessionResultStatistics.StatGroup statGroup)
+    {
+        try { return !ContainersPoolRuntime.TryShowStatGroup(__instance, statGroup); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("overall-statgroup-prefix", ex); return true; }
+    }
+
+    internal static void OverallScreenShowPrefix(OverallScreen __instance)
+    {
+        try { ContainersPoolRuntime.OnOverallScreenShowStarting(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("overall-show-prefix", ex); }
+    }
+
+    internal static bool OverallScreenClosePrefix(OverallScreen __instance)
+    {
+        try { return !ContainersPoolRuntime.TryKeepOverallScreenOnClose(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("overall-close-keep", ex); return true; }
+    }
+
+    internal static bool LinkedItemsShowPrefix(
+        MainQuestLinkedItemsListView __instance,
+        Il2CppSystem.Collections.Generic.IEnumerable<QuestNoteLink>? linkedItems,
+        IChaptersViewController? viewController)
+    {
+        try { return ContainersPoolRuntime.LinkedItemsShowPrefix(__instance, linkedItems, viewController); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("quest-links-prefix", ex); return true; }
+    }
+
+    internal static void NotesScrollUpdateLayoutPrefix(ScrollRectNoDrag __instance)
+    {
+        try { ContainersPoolRuntime.NoteStoryNotesScrollUpdateLayout(__instance); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("story-scroll-prefix", ex); }
+    }
+
+    internal static void MainQuestTabShowPostfix(MainQuestTabView __instance, bool __runOriginal)
+    {
+        try { ContainersPoolRuntime.MainQuestTabShowPostfix(__instance, __runOriginal); }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("mqv-show-postfix", ex); }
     }
 
     internal static bool UiScreenHideGameObjectPrefix(UIScreen __instance)
@@ -540,6 +715,19 @@ internal static class Patches
         if (!__runOriginal && !__state) return; // foreign prefix skipped Show
         try { ContainersPoolRuntime.OnHealthPanelShowFinished(__instance); }
         catch (Exception ex) { ContainersPoolRuntime.NoteError(ContainersPoolRuntime.GuardFeature.HealthPanelShowPost, ex); }
+    }
+
+    internal static bool CameraManagerBlurPrefix(bool isActive)
+    {
+        try
+        {
+            // Let Blur(false) run so disabling/fade-out stays vanilla; only suppress enabling the blur.
+            if (!isActive) return true;
+            if (!ContainersPoolRuntime.SuppressInventoryBlur()) return true;
+            ContainersPoolRuntime.LogOnce("ui-blur-suppress", "ui-blur: CameraManager.Blur(true) suppressed (inventory/UI blur disabled)");
+            return false;
+        }
+        catch (Exception ex) { ContainersPoolRuntime.LogError("ui-blur", ex); return true; }
     }
 
 #if TSB_DIAG

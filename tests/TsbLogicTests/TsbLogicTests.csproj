@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\TushonkaStutterBegone\FeatureModel.cs" Link="FeatureModel.cs" />
+    <Compile Include="..\..\TushonkaStutterBegone\QuietFrameGate.cs" Link="QuietFrameGate.cs" />
   </ItemGroup>
 </Project>

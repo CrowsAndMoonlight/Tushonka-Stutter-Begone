@@ -55,7 +55,13 @@ internal static partial class ContainersPoolRuntime
         }
         try
         {
-            if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+            if (!BackgroundQuiet)
+            {
+#if TSB_DIAG
+                _diagGateSkipPrewarmGrid++;
+#endif
+                return;
+            }
             if (_gridPrewarmItems == null)
             {
                 if (!TryBuildGridPrewarmQueue())
@@ -81,10 +87,18 @@ internal static partial class ContainersPoolRuntime
                         return;
                     }
                     _layoutPrewarmBuilt = true;
+#if TSB_DIAG
+                    _diagGridDoneFrame = Time.frameCount;
+#endif
+                    LogInfo($"prewarm: player grid layouts complete ({_gridPrewarmCreated} built, f={Time.frameCount}, deploy={_deployWindowActive})");
                 }
                 if (_layoutPrewarmNames == null || _layoutPrewarmCursor >= _layoutPrewarmNames.Count)
                 {
                     _gridPrewarmPending = false;
+#if TSB_DIAG
+                    _diagLayoutDoneFrame = Time.frameCount;
+#endif
+                    LogInfo($"prewarm: template layout prewarm complete ({_layoutPrewarmCreated} built, f={Time.frameCount}, deploy={_deployWindowActive})");
                     return;
                 }
                 // Do not stack prewarm instantiations on top of deferred view work or an imminent open.
@@ -290,7 +304,13 @@ internal static partial class ContainersPoolRuntime
         {
             if (_screenWarmState == 0)
             {
-                if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+                if (!BackgroundQuiet)
+                {
+#if TSB_DIAG
+                    _diagGateSkipScreenWarm++;
+#endif
+                    return;
+                }
                 InventoryScreen? found = null;
                 var all = UnityEngine.Resources.FindObjectsOfTypeAll<InventoryScreen>();
                 if (all != null)
@@ -320,6 +340,10 @@ internal static partial class ContainersPoolRuntime
                 found.gameObject.SetActive(true);
                 _screenWarmState = 1;
                 _screenWarmDoneFrame = frame;
+#if TSB_DIAG
+                _diagScreenWarmDoneFrame = frame;
+#endif
+                LogInfo($"prewarm: InventoryScreen warm activated at f={frame} deploy={_deployWindowActive}");
                 // Resolve+cache the screen CanvasGroup now: the first close's GetComponent<CanvasGroup>()
                 // costs ~2 ms on the close frame.
                 try { GetScreenCanvasGroup(found); } catch { }
@@ -329,6 +353,7 @@ internal static partial class ContainersPoolRuntime
             {
                 // Kept active off-canvas (not deactivated) until the first inventory open: this avoids paying
                 // SetActive[InventoryScreen, True] (~4.4 ms) on the first open frame.
+                if (BackgroundQuiet) TickOverallStatsPrewarm(_screenPrewarmRef);
                 return;
             }
         }
@@ -343,6 +368,7 @@ internal static partial class ContainersPoolRuntime
     {
         if (!_screenWarmMoved || screen == null || _screenPrewarmRef == null) return;
         if (screen.Pointer != _screenPrewarmRef.Pointer) return;
+        try { AbortOverallScreenPrewarm(); } catch { }
         try
         {
             screen.transform.localPosition = _screenWarmHome;
@@ -369,7 +395,13 @@ internal static partial class ContainersPoolRuntime
             if (_screenWarmState != 1 || _screenPrewarmRef == null || !IsScreenAlive(_screenPrewarmRef)) return;
             if (_screenWarmDoneFrame == 0 || Time.frameCount < _screenWarmDoneFrame + 2) return;
             if (_screenKey != IntPtr.Zero || _lastPlainItemsFrame != int.MinValue) { _playerPrebuildState = 4; return; }
-            if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+            if (!BackgroundQuiet)
+            {
+#if TSB_DIAG
+                _diagGateSkipPlayerPrebuild++;
+#endif
+                return;
+            }
             if (PendingClose.Count > 0 || DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0 || ParkedKills.Count > 0) return;
             if (Time.frameCount <= _urgentCloseUntilFrame) return;
             TryStartPlayerPrebuild();
@@ -397,7 +429,13 @@ internal static partial class ContainersPoolRuntime
         }
         if (_screenWarmState != 1 || _screenPrewarmRef == null || !IsScreenAlive(_screenPrewarmRef)) return;
         if (_screenKey != IntPtr.Zero || _lastPlainItemsFrame != int.MinValue) { _prebuildWarningState = 2; return; }
-        if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) return;
+        if (!BackgroundQuiet)
+        {
+#if TSB_DIAG
+            _diagGateSkipQuestWarning++;
+#endif
+            return;
+        }
         if (PendingClose.Count > 0 || DeferredItemViews.Count > 0 || DeferredSlotIcons.Count > 0 || ParkedKills.Count > 0) return;
         if (Time.frameCount <= _urgentCloseUntilFrame) return;
         try
@@ -421,6 +459,10 @@ internal static partial class ContainersPoolRuntime
             w.Show(quests, MainQuestUnreadWarning.EUnreadWarningType.All, null!, "0");
             _prebuiltQuestWarningKey = w.Pointer;
             _prebuildWarningState = 1;
+#if TSB_DIAG
+            _diagWarningDoneFrame = Time.frameCount;
+#endif
+            LogInfo($"prebuild: MainQuestUnreadWarning prebuilt at f={Time.frameCount} deploy={_deployWindowActive}");
         }
         catch (Exception ex)
         {
@@ -621,6 +663,10 @@ internal static partial class ContainersPoolRuntime
         catch { }
         _playerPrebuildState = 3;
         _playerPrebuildPanelsReady = eqOpen || contOpen;
+#if TSB_DIAG
+        _diagPrebuildDoneFrame = Time.frameCount;
+#endif
+        LogInfo($"prebuild: player prebuild finished at f={Time.frameCount} ready={_playerPrebuildPanelsReady} deploy={_deployWindowActive}");
         try
         {
             var ip = _itemsPanelRef;
@@ -705,7 +751,14 @@ internal static partial class ContainersPoolRuntime
             // (its hierarchy is inactive) or the kept raid screen is hidden off-canvas.
             bool hidden = _screenRef == null || _screenMoved || _screenKept;
             if (!hidden) return;
-            if (Time.unscaledDeltaTime * 1000.0 > PrewarmFrameBudgetMs) { _corpsePrewarmNextFrame = frame + 1; return; }
+            if (!BackgroundQuiet)
+            {
+#if TSB_DIAG
+                _diagGateSkipCorpsePrewarm++;
+#endif
+                _corpsePrewarmNextFrame = frame + 1;
+                return;
+            }
 
             int step = _corpsePrewarmStep;
             switch (step)
@@ -776,7 +829,10 @@ internal static partial class ContainersPoolRuntime
                     catch (Exception ex) { LogError("corpse-warm-adddisp", ex); }
                     _corpsePrewarmPending = false;
                     _corpsePrewarmStep = 0;
-                    LogInfo("prewarm: corpse EquipmentTab clone built ahead of first corpse open");
+#if TSB_DIAG
+                    _diagCorpseDoneFrame = Time.frameCount;
+#endif
+                    LogInfo($"prewarm: corpse EquipmentTab clone built ahead of first corpse open (f={Time.frameCount}, deploy={_deployWindowActive})");
                     return;
                 default:
                     _corpsePrewarmPending = false;

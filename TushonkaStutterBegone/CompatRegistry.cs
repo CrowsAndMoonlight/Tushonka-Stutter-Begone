@@ -17,6 +17,7 @@ internal static class CompatRegistry
         KeycardPouchCompat.EnsureApplied();
         LootRadiusCompat.EnsureApplied();
         UIFixesCompat.EnsureApplied();
+        QuestScreenOptimizationCompat.EnsureApplied();
     }
 
     /// <summary>
@@ -31,6 +32,7 @@ internal static class CompatRegistry
         if (KeycardPouchCompat.KnownActive && KeycardPouchCompat.MatchesPatch(owner, assemblyName)) return true;
         if (LootRadiusCompat.KnownActive && LootRadiusCompat.MatchesPatch(owner, assemblyName)) return true;
         if (UIFixesCompat.KnownActive && UIFixesCompat.MatchesPatch(owner, assemblyName)) return true;
+        if (QuestScreenOptimizationCompat.KnownActive && QuestScreenOptimizationCompat.MatchesPatch(owner, assemblyName)) return true;
         return false;
     }
 
@@ -46,6 +48,7 @@ internal static class CompatRegistry
             if (KeycardPouchCompat.KnownActive) mask |= KeycardPouchCompat.FoldFeatures;
             if (LootRadiusCompat.KnownActive) mask |= LootRadiusCompat.FoldFeatures;
             if (UIFixesCompat.KnownActive) mask |= UIFixesCompat.FoldFeatures;
+            if (QuestScreenOptimizationCompat.KnownActive) mask |= QuestScreenOptimizationCompat.FoldFeatures;
             return mask;
         }
     }

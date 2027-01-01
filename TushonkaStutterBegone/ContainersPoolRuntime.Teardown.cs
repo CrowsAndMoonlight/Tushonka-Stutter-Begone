@@ -45,7 +45,10 @@ internal static partial class ContainersPoolRuntime
             if (!urgent && _corpseTabHideDelay > 0) { _corpseTabHideDelay--; return; }
             try
             {
-                if (urgent || Time.unscaledDeltaTime * 1000.0 <= DeferredCloseQuietMs) FlushCorpseTabHide("deferred");
+                if (urgent || BackgroundQuiet) FlushCorpseTabHide("deferred");
+#if TSB_DIAG
+                else _diagGateSkipCorpseTabHide++;
+#endif
             }
             catch (Exception ex) { LogError("pending-tabhide", ex); }
             return; // one unit of deferred work per frame
@@ -76,7 +79,13 @@ internal static partial class ContainersPoolRuntime
                 DrainPendingCloseUrgent(DeferredKillBudgetUrgentMs);
                 return;
             }
-            if (Time.unscaledDeltaTime * 1000.0 > DeferredCloseQuietMs) return;
+            if (!BackgroundQuiet)
+            {
+#if TSB_DIAG
+                _diagGateSkipPendingClose++;
+#endif
+                return;
+            }
             while (PendingClose.Count > 0)
             {
                 IntPtr key = PendingClose.Dequeue();
@@ -337,6 +346,10 @@ internal static partial class ContainersPoolRuntime
     private static void FlushDeferredItemViews()
     {
         if (DeferredItemViews.Count == 0 && DeferredSlotIcons.Count == 0) return;
+#if TSB_DIAG
+        _diagDeferredFlushedGrid += DeferredItemViews.Count;
+        _diagDeferredFlushedSlot += DeferredSlotIcons.Count;
+#endif
         try
         {
             while (DeferredItemViews.Count > 0)

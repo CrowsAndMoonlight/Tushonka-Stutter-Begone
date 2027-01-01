@@ -56,6 +56,7 @@ internal static partial class ContainersPoolRuntime
         try
         {
             if (!inRaid) return;
+            if (_deployWindowActive) EndDeployWindow("first-open");
             if (lootItem != null) _lootShown = true;
             else _lootShown = false;
             _lastPlainItemsFrame = Time.frameCount;

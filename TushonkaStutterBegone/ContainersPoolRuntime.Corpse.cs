@@ -404,6 +404,15 @@ internal static partial class ContainersPoolRuntime
 #endif
             try
             {
+                // Safety: ContainersPanel.Show adds every equipment slot to _slotViews and throws on a
+                // duplicate key if stale entries survived a skipped Close (e.g. SlotPool folded by
+                // compatibility). Let Close clear/destroy them before re-showing the panel.
+                var cp = panel._containersPanel;
+                if (cp != null && ((cp._slotViews != null && cp._slotViews.Count > 0) || cp._dogtagSlotView != null))
+                {
+                    try { cp.Close(); }
+                    catch (Exception ex) { LogError("corpse-stale-containers-close", ex); }
+                }
                 panel._containersPanel.Show(panel._equipmentContext, panel._equipment, inventoryController, skills!, insurance!, true);
                 // Destroy any orphan EquipmentTab clone left under _lootPanel (not the source, player tab or
                 // this tracked tab) before the tracked clone is moved first; an orphan would intercept clicks.

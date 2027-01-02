@@ -195,12 +195,20 @@ internal static partial class ContainersPoolRuntime
     {
         if (_worldEnding) return false;
         if (!FeatureAllowed(TsbFeature.KeepCorpse) || ErrorsTripped(GuardFeature.CorpseContainersKeep) || panel == null || panel.Pointer == IntPtr.Zero) return false;
+        // Skipping ContainersPanel.Close is only valid when ReclaimNonPlayerContainers/DetachBeforeClose
+        // actually emptied _slotViews (SlotPool allowed). When SlotPool is folded (e.g. unknown mod patched
+        // SlotView.HighlightItemViewPosition), the dictionary/dogtag must be cleared and the slot views
+        // destroyed by vanilla Close; otherwise the next ContainersPanel.Show throws
+        // "An item with the same key has already been added. Key: TacticalVest" and leaves stale body rigs visible.
+        if (!CompatGuard.Allows(TsbFeature.SlotPool)) return false;
         try
         {
             var cp = _complexPanelRef;
             if (_complexPanelKey == IntPtr.Zero || cp == null || cp.Pointer != _complexPanelKey || !IsTrackedRaidScreenAlive()) return false;
             if (cp._containersPanel == null || cp._containersPanel.Pointer != panel.Pointer) return false;
             if (!panel.gameObject.activeSelf) return false;
+            var dict = panel._slotViews;
+            if ((dict != null && dict.Count > 0) || panel._dogtagSlotView != null) return false;
             panel.UI.Dispose();
             LogOnce("corpse-containers-keep-active", "keep-alive: corpse ContainersPanel.Close deactivation skipped (root kept active, UI disposed)");
             return true;

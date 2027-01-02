@@ -18,6 +18,7 @@ internal static class CompatRegistry
         LootRadiusCompat.EnsureApplied();
         UIFixesCompat.EnsureApplied();
         QuestScreenOptimizationCompat.EnsureApplied();
+        FieldTerminalCompat.EnsureApplied();
     }
 
     /// <summary>
@@ -33,6 +34,7 @@ internal static class CompatRegistry
         if (LootRadiusCompat.KnownActive && LootRadiusCompat.MatchesPatch(owner, assemblyName)) return true;
         if (UIFixesCompat.KnownActive && UIFixesCompat.MatchesPatch(owner, assemblyName)) return true;
         if (QuestScreenOptimizationCompat.KnownActive && QuestScreenOptimizationCompat.MatchesPatch(owner, assemblyName)) return true;
+        if (FieldTerminalCompat.KnownActive && FieldTerminalCompat.MatchesPatch(owner, assemblyName)) return true;
         return false;
     }
 
@@ -49,6 +51,7 @@ internal static class CompatRegistry
             if (LootRadiusCompat.KnownActive) mask |= LootRadiusCompat.FoldFeatures;
             if (UIFixesCompat.KnownActive) mask |= UIFixesCompat.FoldFeatures;
             if (QuestScreenOptimizationCompat.KnownActive) mask |= QuestScreenOptimizationCompat.FoldFeatures;
+            if (FieldTerminalCompat.KnownActive) mask |= FieldTerminalCompat.FoldFeatures;
             return mask;
         }
     }

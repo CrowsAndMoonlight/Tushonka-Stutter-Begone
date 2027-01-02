@@ -10,7 +10,7 @@ EFT's raid inventory rebuilds a lot of UI every time you open, close or switch p
 | Requirements | SPT 5.0.1 with BepInEx 6 (IL2CPP) |
 | License | MIT |
 | Author | CrowsAndMoonlight |
-| Contributors | CrowsAndMoonlight | DeepSeek V4.1 Flash 1214
+| Contributors | CrowsAndMoonlight | DeepSeek V4.1 Flash 1214 |
 
 ## Installation
 

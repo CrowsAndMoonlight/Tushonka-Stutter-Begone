@@ -47,9 +47,10 @@ internal static partial class ContainersPoolRuntime
             // compatibility is active: that grid is shown during a plain Gear open where none of the
             // loot flags are set yet (LootRadius's SimpleStashPanel.Show is still running).
             if (!(_simpleLootShown || _complexPanelShown || _lootShown || _corpseHeld) && !LootRadiusCompat.IsFakeGrid(grid)) return false;
-            int queued = QueueMissingItemViews(gv);
-            LogNote("diag", $"prepare-repair f={Time.frameCount} grid=0x{gv.Pointer.ToInt64():X} queued={queued} ex={ex!.GetType().Name}: {ex.Message}");
-            return true;
+            bool handledAll;
+            int queued = QueueMissingItemViews(gv, out handledAll);
+            LogNote("diag", $"prepare-repair f={Time.frameCount} grid=0x{gv.Pointer.ToInt64():X} queued={queued} handled={handledAll} ex={ex!.GetType().Name}: {ex.Message}");
+            return handledAll;
         }
         catch (Exception e)
         {
@@ -69,29 +70,34 @@ internal static partial class ContainersPoolRuntime
         if (ex == null) return false;
         try
         {
-            if (ex is InvalidOperationException) return true;
-            if (LooksLikeCollectionModified(ex.Message)) return true;
-            var inner = ex.InnerException;
-            for (int depth = 0; inner != null && depth < 4; depth++, inner = inner.InnerException)
+            var inner = ex;
+            for (int depth = 0; inner != null && depth < 5; depth++, inner = inner.InnerException)
             {
-                if (inner is InvalidOperationException) return true;
-                if (LooksLikeCollectionModified(inner.Message)) return true;
+                string? msg = inner.Message;
+                if (inner is InvalidOperationException && LooksLikeCollectionModifiedMessage(msg)) return true;
+                if (LooksLikeCollectionModifiedWrapped(msg)) return true;
             }
         }
         catch { }
         return false;
     }
 
-    private static bool LooksLikeCollectionModified(string? message)
+    private static bool LooksLikeCollectionModifiedMessage(string? message)
     {
         if (string.IsNullOrEmpty(message)) return false;
-        return message!.IndexOf("Collection was modified", StringComparison.OrdinalIgnoreCase) >= 0
-            && message.IndexOf("InvalidOperationException", StringComparison.OrdinalIgnoreCase) >= 0;
+        return message!.IndexOf("Collection was modified", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
-    private static int QueueMissingItemViews(GridView gv)
+    private static bool LooksLikeCollectionModifiedWrapped(string? message)
+    {
+        if (!LooksLikeCollectionModifiedMessage(message)) return false;
+        return message!.IndexOf("InvalidOperationException", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static int QueueMissingItemViews(GridView gv, out bool handledAll)
     {
         int queued = 0;
+        handledAll = true;
         try
         {
             var grid = gv.Grid;
@@ -121,7 +127,11 @@ internal static partial class ContainersPoolRuntime
                     if (q.GridKey == gv.Pointer && q.Item != null && q.Item.Pointer == item.Pointer) { alreadyQueued = true; break; }
                 }
                 if (alreadyQueued) continue;
-                if (DeferredItemViews.Count >= DeferredItemViewMaxQueue) break;
+                if (DeferredItemViews.Count >= DeferredItemViewMaxQueue)
+                {
+                    handledAll = false;
+                    break;
+                }
                 DeferredItemViews.Add(new DeferredItemView
                 {
                     GridKey = gv.Pointer,
@@ -135,6 +145,7 @@ internal static partial class ContainersPoolRuntime
         }
         catch (Exception ex)
         {
+            handledAll = false;
             LogError("prepare-repair-queue", ex);
         }
         return queued;

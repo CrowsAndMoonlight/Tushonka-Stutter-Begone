@@ -74,7 +74,7 @@ internal static partial class ContainersPoolRuntime
         }
     }
 
-    internal static void DetachBeforeClose(ContainersPanel? panel, string reason)
+    internal static void DetachBeforeClose(ContainersPanel? panel, string reason, bool allowPlayer = false)
     {
         if (_worldEnding) return;
         if (!_enabled || !CompatGuard.Allows(TsbFeature.SlotPool) || panel == null) return;
@@ -83,7 +83,7 @@ internal static partial class ContainersPoolRuntime
         {
             if (panel.Pointer == IntPtr.Zero) return;
             IntPtr panelKey = panel.Pointer;
-            if (panelKey == _playerPanelKey) return; // player's raid panel is kept alive
+            if (!allowPlayer && panelKey == _playerPanelKey) return; // player's raid panel is kept alive
 
             var dict = panel._slotViews;
             if (dict != null && dict.Count > 0)
@@ -486,7 +486,6 @@ internal static partial class ContainersPoolRuntime
         if (_worldEnding) return false;
         if (!_enabled || !_gridViewPoolOk || !CompatGuard.Allows(TsbFeature.GridViewPool) || gv == null || gv.Pointer == IntPtr.Zero || gv.m_CachedPtr == IntPtr.Zero) return false;
         if (!GridViewTemplates.TryGetValue(gv.Pointer, out var key)) return false;
-        GridViewTemplates.Remove(gv.Pointer);
         int total = 0;
         foreach (var pair in GridViewPool) total += pair.Value.Count;
         if (total >= GridViewPoolMaxTotal) return false;
@@ -498,6 +497,7 @@ internal static partial class ContainersPoolRuntime
         if (list.Count >= GridViewPoolMaxPerTemplate) return false;
         try { gv.transform.SetParent(null, false); }
         catch { return false; }
+        GridViewTemplates.Remove(gv.Pointer);
         list.Add(gv);
         LogOnce("gv-pool-recycle", "grid-pool: recycled GridView clone into pool");
         return true;
@@ -680,7 +680,17 @@ internal static partial class ContainersPoolRuntime
                         // GeneratedGridsView.Show instantiates a fresh clone of _gridViewTemplate for every
                         // grid on each Show; park the closed clone in the GridView pool instead of leaving
                         // it under the pooled grids view.
-                        if (generated) TryPoolGridView(gv);
+                        if (generated)
+                        {
+                            if (!TryPoolGridView(gv))
+                            {
+                                // Could not pool the per-Show GridView clone (pool folded, no template
+                                // mapping or cap reached): destroy it so the recycled layout does not
+                                // keep stale child GridViews under a fresh Show.
+                                try { GridViewTemplates.Remove(gv.Pointer); } catch { }
+                                try { UnityEngine.Object.Destroy(gv.gameObject); } catch { }
+                            }
+                        }
                     }
                 }
                 var svs = grids.SlotViews;

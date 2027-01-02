@@ -88,6 +88,7 @@ internal static partial class ContainersPoolRuntime
     private static bool _overallKeepOrigBlocksRaycasts = true;
     private static bool _overallKeepClosingScreen;
     private static bool _overallKeepBypass;
+    private static OverallStatsEntry? _overallKeptVisibleEntry;
 
     internal static void ResetOverallStatsPrewarm()
     {
@@ -99,6 +100,7 @@ internal static partial class ContainersPoolRuntime
         _overallPrewarmModelLogged = false;
         _overallPrewarmNextVariant = 0;
         _overallPrewarmVariantSwitchFrame = 0;
+        _overallKeptVisibleEntry = null;
         _overallKeepCanvasGroup = null;
         _overallKeepCgGoKey = IntPtr.Zero;
         _overallKeepOrigAlpha = 1f;
@@ -541,6 +543,7 @@ internal static partial class ContainersPoolRuntime
 
     private static void ClearOverallStatsCache()
     {
+        _overallKeptVisibleEntry = null;
         ReleaseOverallKeptScreen();
         for (int i = 0; i < OverallStatsOrder.Count; i++)
         {
@@ -716,6 +719,9 @@ internal static partial class ContainersPoolRuntime
         if (__instance == null || __instance.Pointer == IntPtr.Zero || __instance.m_CachedPtr == IntPtr.Zero) return true;
         try
         {
+            var prevSpawn = _overallStatsSpawnRef;
+            if (prevSpawn != null && prevSpawn.Pointer != IntPtr.Zero && prevSpawn.Pointer != __instance.Pointer)
+                ClearOverallStatsCache();
             _overallStatsSpawnRef = __instance;
             TickOverallStatsCache();
             var key = new OverallStatsKey(
@@ -725,6 +731,10 @@ internal static partial class ContainersPoolRuntime
 
             if (OverallStatsEntries.TryGetValue(key, out var entry) && OverallStatsEntryAlive(entry))
             {
+                var kept = _overallKeptVisibleEntry;
+                _overallKeptVisibleEntry = null;
+                if (kept != null && !ReferenceEquals(kept, entry) && OverallStatsOrder.Contains(kept))
+                    SetEntryActive(kept, false);
                 for (int i = 0; i < OverallStatsOrder.Count; i++)
                 {
                     var e = OverallStatsOrder[i];
@@ -740,14 +750,19 @@ internal static partial class ContainersPoolRuntime
                 return false;
             }
 
-            // Hide every parked/visible variant before the vanilla build appends new roots.
+            // Hide every parked/visible variant (including the kept-visible one left active under the
+            // CanvasGroup-hidden tab) before the vanilla build appends new roots.
+            var keptVisible = _overallKeptVisibleEntry;
+            _overallKeptVisibleEntry = null;
+            if (keptVisible != null && OverallStatsOrder.Contains(keptVisible))
+                SetEntryActive(keptVisible, false);
             for (int i = 0; i < OverallStatsOrder.Count; i++)
             {
                 var e = OverallStatsOrder[i];
                 if (e.Active) SetEntryActive(e, false);
             }
             if (entry != null && OverallStatsOrder.Contains(entry))
-                RemoveOverallStatsEntry(entry, false);
+                RemoveOverallStatsEntry(entry, true);
             if (OverallStatsOrder.Count >= MaxOverallStatsEntries)
                 EvictOldestOverallStatsEntry();
 
@@ -787,8 +802,17 @@ internal static partial class ContainersPoolRuntime
             if (_overallKeepClosingScreen)
             {
                 // OverallScreen stays active hidden behind a CanvasGroup: park the entry flag only and
-                // leave roots activeSelf so their TMP text/meshes stay warm for the next Show.
-                for (int i = 0; i < OverallStatsOrder.Count; i++) OverallStatsOrder[i].Active = false;
+                // leave roots activeSelf so their TMP text/meshes stay warm for the next Show. Remember
+                // which entry is still visibly active so the next Show deactivates it if a different
+                // variant (or a fresh build) is requested.
+                OverallStatsEntry? visible = null;
+                for (int i = 0; i < OverallStatsOrder.Count; i++)
+                {
+                    var e = OverallStatsOrder[i];
+                    if (e.Active) visible = e;
+                    e.Active = false;
+                }
+                _overallKeptVisibleEntry = visible;
             }
             else
             {

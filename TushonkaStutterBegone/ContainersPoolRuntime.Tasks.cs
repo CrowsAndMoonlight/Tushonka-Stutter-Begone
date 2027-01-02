@@ -94,6 +94,9 @@ internal static partial class ContainersPoolRuntime
             try { if (tasks!.gameObject != null && tasks.gameObject.activeSelf) tasks.gameObject.SetActive(false); }
             catch { }
         }
+        // Views belonging to the torn-down TasksScreen are closed now: release prewarm/pool state so a
+        // later tracked TasksScreen instance starts clean.
+        try { VirtualTasksList.ClearQuestPoolsForTeardown(); } catch (Exception ex) { LogError("tasks-teardown-pools", ex); }
         LogNote("keep-tasks", $"TasksScreen torn down ({reason})");
     }
 

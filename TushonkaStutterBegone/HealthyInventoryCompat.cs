@@ -69,10 +69,13 @@ internal static class HealthyInventoryCompat
     /// </summary>
     internal static bool KnownActive => Detected && RefreshShimActive && !NoScreenKeep && !DeactivateHeldCorpseRoot;
 
-    /// <summary>True for Harmony patches applied from the HealthyInventory assembly (or its GUID owner).</summary>
+    /// <summary>True for Harmony patches applied from the HealthyInventory assembly (namespace only when the patch assembly is unavailable).</summary>
     internal static bool MatchesPatch(string? owner, string? assemblyName)
-        => string.Equals(assemblyName, "HealthyInventory", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(owner, "com.mybutthasarash.healthyinventory", StringComparison.Ordinal);
+    {
+        if (!string.IsNullOrEmpty(assemblyName))
+            return string.Equals(assemblyName, "HealthyInventory", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(owner, "com.mybutthasarash.healthyinventory", StringComparison.Ordinal);
+    }
 
     /// <summary>Feature groups folded while HealthyInventory compatibility is active (none: fallbacks are behavior flags).</summary>
     internal static TsbFeature FoldFeatures => TsbFeature.None;
@@ -175,10 +178,10 @@ internal static class HealthyInventoryCompat
             var harmony = new Harmony(HarmonyId);
             _replacements = 0;
             harmony.Patch(refresh, transpiler: new HarmonyMethod(transpilerMethod));
-            if (_replacements <= 0)
+            if (_replacements != 3)
             {
                 try { harmony.UnpatchSelf(); } catch { }
-                EnableFallback("get_activeSelf call not found in HealthColumn.Refresh");
+                EnableFallback($"expected 3 get_activeSelf calls in HealthColumn.Refresh, found {_replacements}");
                 return;
             }
             RefreshShimActive = true;

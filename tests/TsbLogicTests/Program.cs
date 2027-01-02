@@ -166,7 +166,7 @@ internal static class Program
             Eq(FoldPolicy.ForMethod(EquipmentTab, "Show"), TsbFeature.KeepPanels | TsbFeature.KeepCorpse | TsbFeature.Prewarm, "Show");
             Eq(FoldPolicy.ForMethod(EquipmentTab, "Hide"), TsbFeature.KeepPanels | TsbFeature.KeepCorpse, "Hide");
             Eq(FoldPolicy.ForMethod(EquipmentTab, "Close"), TsbFeature.KeepPanels, "Close");
-            Eq(FoldPolicy.ForMethod(EquipmentTab, "Other"), TsbFeature.KeepPanels, "fallback");
+            Eq(FoldPolicy.ForMethod(EquipmentTab, "Other"), FoldPolicy.LifecycleFallback, "fallback");
         });
 
         Test("ContainersPanel method rules", () =>
@@ -213,7 +213,9 @@ internal static class Program
 
         Test("UIElement.Close is narrow; unknown UIElement methods fold all", () =>
         {
-            Eq(FoldPolicy.ForMethod(UIElement, "Close"), TsbFeature.KeepScreen | TsbFeature.KeepPanels | TsbFeature.KeepHealth, "UIElement.Close");
+            Eq(FoldPolicy.ForMethod(UIElement, "Close"),
+                TsbFeature.KeepScreen | TsbFeature.KeepPanels | TsbFeature.KeepHealth | TsbFeature.KeepTasks | TsbFeature.VirtualTasksList,
+                "UIElement.Close");
             Eq(FoldPolicy.ForMethod(UIElement, "OtherMethod"), FoldPolicy.AllFold, "UIElement fallback");
         });
 

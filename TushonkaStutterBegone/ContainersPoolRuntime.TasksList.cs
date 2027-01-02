@@ -353,6 +353,17 @@ internal static partial class ContainersPoolRuntime
             _sortedCacheComparer = IntPtr.Zero;
             _sortedCacheQuestPtrs = null;
             _sortedCacheSorted = null;
+        }
+
+        /// <summary>
+        /// Clears all quest-surface pools after the Tasks screen (and its kept Story/Side views) has
+        /// actually been closed/torn down. Row-pool content changes must not call this because linked,
+        /// objective and reward pools can hold views belonging to a still-kept Story/Side view.
+        /// </summary>
+        internal static void ClearQuestPoolsForTeardown()
+        {
+            try { ClearRowPool(); } catch { }
+            try { ResetQuestPrewarm(); } catch { }
             try { ClearLinkedItemPools(); } catch { }
             try { ClearObjectiveViewPools(); } catch { }
             try { ClearRewardViewPools(); } catch { }

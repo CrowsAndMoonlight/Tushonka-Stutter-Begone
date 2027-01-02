@@ -112,10 +112,10 @@ internal static class DynamicMapsCompat
             var harmony = new Harmony(HarmonyId);
             _replacements = 0;
             harmony.Patch(update, transpiler: new HarmonyMethod(transpilerMethod));
-            if (_replacements <= 0)
+            if (_replacements != 2)
             {
                 try { harmony.UnpatchSelf(); } catch { }
-                EnableFallback("activeInHierarchy call not found in MapPeekComponent.Update");
+                EnableFallback($"expected 2 get_activeInHierarchy calls in MapPeekComponent.Update, found {_replacements}");
                 return;
             }
             KnownActive = true;

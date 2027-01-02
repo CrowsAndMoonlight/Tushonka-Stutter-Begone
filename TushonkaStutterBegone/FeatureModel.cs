@@ -218,7 +218,7 @@ internal static class FoldPolicy
                     case "Show": return TsbFeature.KeepPanels | TsbFeature.KeepCorpse | TsbFeature.Prewarm;
                     case "Hide": return TsbFeature.KeepPanels | TsbFeature.KeepCorpse;
                     case "Close": return TsbFeature.KeepPanels;
-                    default: return TsbFeature.KeepPanels;
+                    default: return LifecycleFallback;
                 }
 
             case TypeContainersPanel:
@@ -284,9 +284,9 @@ internal static class FoldPolicy
                 return TsbFeature.KeepPanels | TsbFeature.KeepHealth | TsbFeature.KeepCorpse;
 
             case TypeUIElement:
-                // UIElement.Close is where TSB skips closes of the kept ItemsPanel, EquipmentTab and health
-                // panels; unknown UIElement methods stay on the conservative all-fold fallback.
-                if (method == "Close") return TsbFeature.KeepScreen | TsbFeature.KeepPanels | TsbFeature.KeepHealth;
+                // UIElement.Close is where TSB skips closes of the kept ItemsPanel, EquipmentTab, health
+                // panels and Tasks tab/sub-tabs; unknown UIElement methods stay on the conservative all-fold fallback.
+                if (method == "Close") return TsbFeature.KeepScreen | TsbFeature.KeepPanels | TsbFeature.KeepHealth | TsbFeature.KeepTasks | TsbFeature.VirtualTasksList;
                 return AllFold;
 
             case TypeGridView:

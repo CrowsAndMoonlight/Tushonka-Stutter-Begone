@@ -53,6 +53,7 @@ internal static partial class ContainersPoolRuntime
 
     private static void ClearObjectiveViewPools()
     {
+        try { DisposeAllObjectiveListStates(); } catch { }
         while (ObjectiveViewPool.Count > 0)
         {
             var view = ObjectiveViewPool.Pop();

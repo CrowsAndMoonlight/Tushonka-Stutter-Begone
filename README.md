@@ -6,15 +6,15 @@ EFT's raid inventory rebuilds a lot of UI every time you open, close or switch p
 
 | | |
 |---|---|
-| Version | 2.9.1 |
+| Version | 2.9.2 |
 | Requirements | SPT 5.0.1 with BepInEx 6 (IL2CPP) |
 | License | MIT |
 | Author | CrowsAndMoonlight |
-| Contributors | CrowsAndMoonlight |
+| Contributors | CrowsAndMoonlight | DeepSeek V4.1 Flash 1214
 
 ## Installation
 
-1. Download `Tushonka-Stutter-Begone-2.9.1.zip` from the [Releases](https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone/releases) page and extract it into your SPT folder, or copy `TushonkaStutterBegone.dll` into `C:\SPT\BepInEx\plugins\Tushonka-Stutter-Begone\`.
+1. Download `Tushonka-Stutter-Begone-2.9.2.zip` from the [Releases](https://github.com/CrowsAndMoonlight/Tushonka-Stutter-Begone/releases) page and extract it into your SPT folder, or copy `TushonkaStutterBegone.dll` into `C:\SPT\BepInEx\plugins\Tushonka-Stutter-Begone\`.
 2. Launch the game once. BepInEx creates the config at `C:\SPT\BepInEx\config\com.crowsandmoonlight.tushonkastutterbegone.cfg`.
 
 No other files are needed at runtime. Lobby, trader and hideout inventory screens are intentionally left untouched.
@@ -60,7 +60,7 @@ The diagnostic build adds `[Diagnostic] SimulateUnknownPatch`; this is not prese
 - Everything is raid-scoped: leaving a raid or entering the next one restores off-canvas roots and closes kept UI with EFT's vanilla paths before persistent screens are reused.
 
 **Reliability**
-- Only concrete, non-generic methods are hooked; no async `MoveNext` and no `GameWorld.Dispose` patch. Every hook is optional: a missing hook disables its feature and vanilla runs. The keep-alive/prewarm machinery requires all of its prerequisite hooks and stays off if any fails to apply.
+- Only concrete (closed) methods are hooked — generic instance methods are hooked through their constructed methods where needed (for example `ShowInitialBlock<Quest>`); no open generic definitions, no async `MoveNext` and no `GameWorld.Dispose` patch. Every hook is optional: a missing hook disables its feature and vanilla runs. The core keep-alive/prewarm machinery requires all of its prerequisite hooks and stays off if any fails to apply; independently verified features (Tasks keep/virtual list, UI blur suppression, compat shims) use their own hook gates.
 - Failures are counted per feature: 3 failures disable that feature and trigger a full raid-scope reset on the next frame; 20 failures in one raid suspend all keep optimizations until the next raid starts. Counting is silent in release builds.
 - A throttled state-integrity sweep clears tracking for tracked components destroyed behind TSB's back.
 - Release builds write no files and log only `Tushonka-Stutter-Begone <version> loaded.`, plus bounded `compatibility fallback: unknown Harmony owner '…' (plugin 'Name Version [GUID]', assembly '…') patched Type.Method -> folded …` warnings when an unknown mod triggers the auto-fallback (max 8 trigger lines plus one cap-summary line). Known-compatible mods with an active shim produce no fallback warnings.
@@ -78,7 +78,7 @@ If an unknown mod has Harmony patches on any TSB target or on a sensitive EFT in
 - **Partial fallback:** folding only pools, deferral or `PrepareRepair` does not reset kept raid UI. Only folds touching a keep feature or `Prewarm` trigger the raid-scope reset, and pending deferred views are flushed only when deferral folds are added or a reset is due.
 - `GameObject.get_activeSelf`: panel-keep folds. `GameWorld.OnGameStarted`: no fold (only the `__runOriginal` postfix guard applies).
 
-The scan runs on the first game frame, at raid start and every ~10 s; the fold mask is sticky until the game restarts. With `AutoFallback = false` the scan is disabled.
+The scan runs on the first game frame, at raid start and every 600 frames; the fold mask is sticky until the game restarts. With `AutoFallback = false` the unknown-owner scan is disabled, but verified compatibility shims still apply (including any small feature fold they explicitly own).
 
 The fallback only sees Harmony patches. A mod that patches natively, or only polls `activeSelf`/`activeInHierarchy`, cannot trigger it automatically; the diagnostic build's loaded-plugin list and Harmony report identify such mods, and `[Diagnostic] SimulateUnknownPatch` can test the fold (it accepts TSB targets and sensitive-class neighbor methods, e.g. `ComplexStashPanel.Show;GridView.CanDrag`).
 
@@ -129,21 +129,25 @@ Remaining costs are mostly EFT-internal: rebuilding corpse/loot grid wrappers, c
 ## Verification
 
 - Tested on SPT 5.0.1 (player and scav) across raids, hideout and shooting range: inventory open/close, corpse and container loot, Gear <-> Health switches, held-corpse reopen, Quick Use bars, quest warning, Tasks tab/sub-tabs, quest expansion/rewards, Overall tab/toggles/reopen, and item drag/click interactions.
+- **2.9.2** (full code-review + validation hardening pass):
+  - Release build: 0 warnings / 0 errors; **241,664 bytes**, SHA-256 `AC5D78AC0A9A0CA3064E0CD9781D33B7821AC59BBB9DCB27539D62B1459C0417`; `tools/audit-release.ps1 -ExpectedVersion 2.9.2` PASS (16 checks: 19 release types, 2 bounded log calls, 4 config binds, no profiler/diagnostic/Telemetry code or strings in decompiled text or raw binary); pure-logic tests 26/26 passed.
+  - Diagnostic build: **364,032 bytes**, SHA-256 `43A823E01F6788208652825AAC87040213EEEE7660DB707528148DA9E12847A1`.
+  - Hardening from three independent review passes: one-shot circuit-breaker reset + HUD re-arm after in-raid reset; Overall kept-visible variant tracking (no overlapping variants on reopen) and spawn-change cache clearing; row-pool clearing no longer wipes linked/objective/reward pools (kept Story rows intact) with full quest-pool teardown on TasksScreen close; reward fill overflow flush and unpoolable-list cleanup; player ContainersPanel stale-slot pre-rebuild cleanup; GeneratedGridsView unpoolable-child cleanup; health-panel active-only keep; PrepareItems strict exception/queue handling; dead-sweep key/ref cleanup and corpse-sweep flags; screen-warm restore on abandoned/exception paths; fold-table fixes (`UIElement.Close`, `EquipmentTab` fallback, independent feature gating), exact transpiler replacement counts, assembly-strict shim allowlisting, broader release-audit regexes and config/doc wording corrections. See `docs/RESEARCH-NOTES.md` (“Post-2.9.1 full code review”) for details and residual notes.
 - **2.9.1** (FieldTerminal 1.2.x compatibility + corpse compatibility-fold fix):
-  - Release build: 0 warnings / 0 errors; **239,104 bytes**, SHA-256 `B33E5A667D7949494C571A5C30483A485E493D50C7D1419AB51BA19EDA6A7F73`; `tools/audit-release.ps1 -ExpectedVersion 2.9.1` PASS (16 checks: 16 release types, 2 bounded log calls, 4 config binds, no profiler/diagnostic/Telemetry code or strings in decompiled text or raw binary); pure-logic tests 26/26 passed.
+  - Release build: 0 warnings / 0 errors; **239,104 bytes**, SHA-256 `B33E5A667D7949494C571A5C30483A485E493D50C7D1419AB51BA19EDA6A7F73`; `tools/audit-release.ps1 -ExpectedVersion 2.9.1` PASS (16 checks: 19 release types, 2 bounded log calls, 4 config binds, no profiler/diagnostic/Telemetry code or strings in decompiled text or raw binary); pure-logic tests 26/26 passed.
   - Diagnostic build: **360,960 bytes**, SHA-256 `658719F6B3371FCE710ADB66A0AAA990A3E23DCCAE38F53EA65297C84D01A22D`.
   - In-game validation (full 30-plugin test list incl. FieldTerminal 1.2.0, Leave Containers Open 2.1.0, DynamicMaps 1.4.2, StripperClips 2.0.0): `compat: fieldterminal: v1.2.0.0 verified`; all three FieldTerminal patches shown as `(known owner)` and only StripperClips' `GridView.CanAccept` still folds `gridview-pool`; zero `compatibility fallback` warnings for FieldTerminal; body looting across multiple bodies with corpse hold/reuse and other-corpse teardowns logged, zero duplicate-key `TacticalVest` exceptions (was 8 before 2.9.1), user reported it worked. Only the known harmless prewarm `OverallStatsPanel.FillStats` NRE remained once in the diagnostic log.
 - **2.9.0** (Tasks and Overall tab pass + framerate-agnostic pacing):
   - Release build: 0 warnings / 0 errors; 237,056 bytes, SHA-256 `7ACD4A72ADA88FDC56DE630859B6E4380AEEBDE6BCEE37B0B0BDFDFDD7E1F2D2`; audit PASS (16 checks); pure-logic tests 26/26 passed (feature masks, fold rules including Tasks/quest/Overall/blur/QSO, QuietFrameGate).
   - In-game validation (SPT 5.0.1 + SPT-Telemetry captures): latest Overall/Tasks capture p50 **6.92 ms**, p95 **10.20 ms**; first Overall open click **8.9 ms** / next **9.0 ms**, `Overall.Show=1.2 ms`, `TMP 0.8×40` (down from 2.7×191), toggles **11.7-12.2 ms** with cache restores, 3D preview camera torn down on tab close (`cam 2→1`, extra-camera time 0); Tasks typical opens ~8-18 ms with smooth deferred fill, heavy reward/objective lists staged; user reported no stutter on the final pass.
   - Compatibility validation from the 2.5.0 pass applies (UIFixes 7.0.2/7.1.0, LootRadius 1.6.0, Keycard Pouch 1.5.2, DynamicMaps 1.4.1, HealthyInventory 2.1.1, LiveGearPreview 1.5.0, SPTushonka 5.0.1, Configuration Manager 19.0.0); 2.9.0 verifies and allowlists Moxxaart-QuestScreenOptimization 1.0.x; 2.9.1 adds Maximozev-FieldTerminal 1.2.x.
-- **v2.9.1 artifacts:** release DLL 239,104 bytes, SHA-256 `B33E5A667D7949494C571A5C30483A485E493D50C7D1419AB51BA19EDA6A7F73`. Release ZIP size and SHA-256 are listed in the GitHub release notes and `docs/RESEARCH-NOTES.md`. (The `2.5.0-dev` prerelease was the final build of the retired in-mod profiler; 2.9.1 ships release + diagnostic builds only.)
+- **v2.9.2 artifacts:** release DLL 241,664 bytes, SHA-256 `AC5D78AC0A9A0CA3064E0CD9781D33B7821AC59BBB9DCB27539D62B1459C0417`. Release ZIP size and SHA-256 are listed in the GitHub release notes and `docs/RESEARCH-NOTES.md`. (The `2.5.0-dev` prerelease was the final build of the retired in-mod profiler; 2.9.2 ships release + diagnostic builds only.)
 
 ## Diagnostic build and profiling with SPT-Telemetry
 
 Release builds contain **only the fixes**: no logging, no diagnostics, no Telemetry bridge and no file output.
 
-- **Diagnostic build** (`-p:Diagnostic=true`, `2.9.1-diag`): logging/diagnostics only. It keeps TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`prewarm:`/`compat:`/`hud:`/`hooks:` lines in `LogOutput.log`, adds `overall:`/`vtasks:`/`qprobe` frame timings (including Overall prewarm variants, kept-hidden close/show restore, quest objective/reward fill stages and Canvas/TMP rebuild probes), logs the loaded plugin list, every shared TSB target and sensitive neighbor method with resolved plugin and `known`/`UNKNOWN` classification, a conflict summary, owner-folded feature names and incremental auto-fallback lines, and exposes `[Diagnostic] SimulateUnknownPatch` (semicolon-separated `Type.Method` names, e.g. `ComplexStashPanel.Show;GridView.CanDrag`; accepts TSB targets and sensitive-class neighbor methods). TSB also logs the LootRadius kept-screen bridge activity (`lootradius: nearby panel closed on kept screen close` / `rebuilt on fast-show`) and pool reuse lines.
+- **Diagnostic build** (`-p:Diagnostic=true`, `2.9.2-diag`): logging/diagnostics only. It keeps TSB's `world:`/`corpse:`/`keep-alive:`/`defer:`/`prewarm:`/`compat:`/`hud:`/`hooks:` lines in `LogOutput.log`, adds `overall:`/`vtasks:`/`qprobe` frame timings (including Overall prewarm variants, kept-hidden close/show restore, quest objective/reward fill stages and Canvas/TMP rebuild probes), logs the loaded plugin list, every shared TSB target and sensitive neighbor method with resolved plugin and `known`/`UNKNOWN` classification, a conflict summary, owner-folded feature names and incremental auto-fallback lines, and exposes `[Diagnostic] SimulateUnknownPatch` (semicolon-separated `Type.Method` names, e.g. `ComplexStashPanel.Show;GridView.CanDrag`; accepts TSB targets and sensitive-class neighbor methods). TSB also logs the LootRadius kept-screen bridge activity (`lootradius: nearby panel closed on kept screen close` / `rebuilt on fast-show`) and pool reuse lines.
   - **Optional SPT-Telemetry bridge** (zero compile-time dependency, diagnostic build only): if SPT-Telemetry (`ODT-Telemetry` v3.0+) is installed, TSB registers a live `tushonka` snapshot (feature gates, compat state, kept UI, prewarm progress, quiet-gate baseline/threshold/pass/skip counters, deploy-window stage markers, deferral scope coverage counters, deferral queues, pool sizes; bundled into F10 captures as `snapshots/ext_tushonka.json`) and forwards its diagnostic log markers to Telemetry's QPC/frame-stamped `events.jsonl` (visible in `telem timeline` / `explain` / `REPORT.html`). Without Telemetry the bridge is a silent no-op; release builds contain none of it.
 - **Frametime-spike profiling** uses **SPT-Telemetry v3.0.2** (install/uninstall as needed) instead of an in-mod profiler: reproduce the spike, press `F10`, then use `telem.exe explain latest --top 5`, `telem timeline latest --window <frames>`, `telem waits latest --tid main --frame <n>` (with WPR/PresentMon captures), `telem probe --file ?` for method-level timing/callers (TSB or EFT methods), `telem bench` for A/B sweeps (can toggle `General\Enabled`, `General\Prewarm`, `General\DeferredBudgetMs`), and `telem gpuprobe`/`alloc`/`snap harmony|memory|leaks|errors|hangs`. TSB no longer ships its own profiler or event-log writer; the `2.5.0-dev` prerelease was the last build of that retired profiler.
 
@@ -157,7 +161,7 @@ dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -o 
 # Diagnostic build (log only)
 dotnet build .\TushonkaStutterBegone\TushonkaStutterBegone.csproj -c Release -p:Diagnostic=true -o .\build-diag
 # Audit the release DLL (requires ilspycmd; fails on any profiler/diagnostic leak)
-powershell -File .\tools\audit-release.ps1 -Dll .\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.9.1
+powershell -File .\tools\audit-release.ps1 -Dll .\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.9.2
 # Pure-logic compatibility/fold-policy tests (no SPT files needed; also run by CI)
 dotnet run --project .\tests\TsbLogicTests\TsbLogicTests.csproj -c Release
 ```

@@ -40,19 +40,19 @@ public sealed partial class Plugin : BasePlugin
             "General",
             "Prewarm",
             true,
-            "During the hidden raid deploy countdown (and quiet idle frames after it): prebuilds pooled inventory views (slot views, all rig/backpack grid layouts), the raid InventoryScreen / player Gear panels and quest warning off-canvas, and warms the first-close costs, so the first inventory / container / corpse open and close are smoother. Requires restarting the game.");
+            "During the hidden raid deploy countdown (and quiet idle frames after it): prebuilds pooled inventory views (slot views, all rig/backpack grid layouts), the raid InventoryScreen / player Gear panels and quest warning off-canvas, warms the Tasks pool/prewarm objects and the Overall tab's stats layouts (Overall/PMC/Scav) and preview setup, and warms the first-close costs, so the first inventory / container / corpse / Tasks / Overall open and close are smoother. Requires restarting the game.");
         var deferredBudgetCfg = Config.Bind(
             "General",
             "DeferredBudgetMs",
             1.0f,
             new ConfigDescription(
-                "Milliseconds of deferred item-view/slot-icon creation allowed per quiet frame for raid inventory, loot-container and corpse opens (also on hidden deploy-countdown frames for deploy-generated work; clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
+                "Milliseconds of deferred item-view/slot-icon/reward-row/stat-row creation allowed per quiet frame for raid inventory, loot-container, corpse and Tasks/Overall opens (also on hidden deploy-countdown frames for deploy-generated work; clamped 0.2-5.0, default 1.0). Lower = work spread over more frames (smoother, slower fill-in); higher = faster fill-in. Requires restarting the game.",
                 new AcceptableValueRange<float>(0.2f, 5.0f)));
         var autoFallbackCfg = Config.Bind(
             "Compatibility",
             "AutoFallback",
             true,
-            "Automatically fold TSB's affected optimizations back to vanilla behavior when another mod's Harmony patches touch the same inventory UI code paths. Unknown owners trigger fallback; known-compatible mods with active compatibility shims are allowed. Set to false to disable compatibility fallback and keep all TSB features enabled. Requires restarting the game.");
+            "Automatically fold TSB's affected optimizations back to vanilla behavior when another mod's Harmony patches touch the same inventory UI code paths. Unknown owners trigger compatibility fallback; known-compatible mods with active compatibility shims are allowed. Set to false to disable unknown-owner compatibility fallback; verified compatibility shims still apply. Requires restarting the game.");
         CompatGuard.Initialize(Log, autoFallbackCfg.Value);
         ContainersPoolRuntime.Initialize(Log, enabledCfg.Value, prewarmCfg.Value, deferredBudgetCfg.Value);
         HudKeepAliveRuntime.Initialize(enabledCfg.Value);

@@ -210,6 +210,23 @@ internal static partial class ContainersPoolRuntime
         }
     }
 
+    private static void FlushRewardFillJob(RewardFillJob? job)
+    {
+        if (job == null) return;
+        var list = job.List;
+        if (list == null || list.Pointer == IntPtr.Zero || list.m_CachedPtr == IntPtr.Zero) return;
+        try
+        {
+            int total = job.Rewards.Count;
+            while (job.Index < total)
+            {
+                var reward = job.Rewards[job.Index++];
+                if (reward != null) list.AddRewardView(reward, job.ShowUnknown, false);
+            }
+        }
+        catch (Exception ex) { LogError("reward-fill-flush", ex); }
+    }
+
     private static void ResetRewardViewPoolState()
     {
         RewardFillJobs.Clear();
@@ -357,7 +374,13 @@ internal static partial class ContainersPoolRuntime
             int remaining = items.Count - immediate;
             if (remaining > 0)
             {
-                if (RewardFillJobs.Count >= MaxRewardFillJobs) RewardFillJobs.RemoveAt(0);
+                if (RewardFillJobs.Count >= MaxRewardFillJobs)
+                {
+                    // Flush the oldest staged list synchronously instead of silently dropping its rows.
+                    var oldest = RewardFillJobs[0];
+                    RewardFillJobs.RemoveAt(0);
+                    FlushRewardFillJob(oldest);
+                }
                 var job = new RewardFillJob
                 {
                     List = list,
@@ -394,6 +417,10 @@ internal static partial class ContainersPoolRuntime
         if (RewardFillJobs.Count == 0) return;
         if (_worldEnding || !_rewardPoolHookOk || !FeatureAllowed(TsbFeature.KeepTasks))
         {
+            if (!_worldEnding)
+            {
+                for (int i = 0; i < RewardFillJobs.Count; i++) FlushRewardFillJob(RewardFillJobs[i]);
+            }
             RewardFillJobs.Clear();
             return;
         }
@@ -581,9 +608,26 @@ internal static partial class ContainersPoolRuntime
                     }
                 }
                 var root = EnsureRewardPoolRoot();
+                bool pooled = false;
                 if (root != null && RewardListPool.Count < MaxRewardListPool)
                 {
+                    int before = RewardListPool.Count;
                     try { PoolRewardList(list, root.transform); } catch { }
+                    pooled = RewardListPool.Count > before;
+                }
+                if (!pooled)
+                {
+                    // Cannot pool: still remove the list from the container (vanilla clears the container)
+                    // so ShowInitialBlock/ClearRewardContainer never leave a stale duplicate list behind.
+                    try
+                    {
+                        if (list.gameObject != null)
+                        {
+                            list.gameObject.SetActive(false);
+                            UnityEngine.Object.Destroy(list.gameObject);
+                        }
+                    }
+                    catch { }
                 }
 #if TSB_DIAG
                 RewardHarvestDiagCount++;

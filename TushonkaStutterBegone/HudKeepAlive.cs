@@ -185,6 +185,22 @@ internal static class HudKeepAliveRuntime
         LogState("OnWorldStarted exit");
     }
 
+    /// <summary>
+    /// Re-arms raid HUD keep after an in-raid scope reset (circuit breaker or unrelated compat fold) when
+    /// the raid world is still alive and HUD keep is still allowed. OnRaidScopeReset already restored any
+    /// off-canvas HUD and disarmed tracking; this clears the world-ending latch and rebinds the world.
+    /// </summary>
+    internal static void RearmForRaid(GameWorld? world)
+    {
+        if (!_enabled || !_hooksOk) return;
+        if (!ContainersPoolRuntime.HudKeepAllowed) return;
+        if (world == null || world.Pointer == IntPtr.Zero || world.m_CachedPtr == IntPtr.Zero) return;
+        _worldEnding = false;
+        Reset();
+        _worldRef = world;
+        LogState("RearmForRaid");
+    }
+
     private static bool RaidWorldAlive()
     {
         var world = _worldRef;

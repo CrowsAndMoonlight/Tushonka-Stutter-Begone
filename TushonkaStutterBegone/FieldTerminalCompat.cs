@@ -39,10 +39,13 @@ internal static class FieldTerminalCompat
     /// <summary>Feature groups folded while FieldTerminal compatibility is active: none.</summary>
     internal static TsbFeature FoldFeatures => TsbFeature.None;
 
-    /// <summary>True for Harmony patches applied from the FieldTerminal assembly (or its GUID).</summary>
+    /// <summary>True for Harmony patches applied from the FieldTerminal assembly (GUID owner only when the patch assembly is unavailable).</summary>
     internal static bool MatchesPatch(string? owner, string? assemblyName)
-        => string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(owner, OwnerId, StringComparison.OrdinalIgnoreCase);
+    {
+        if (!string.IsNullOrEmpty(assemblyName))
+            return string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(owner, OwnerId, StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static void EnsureApplied()
     {

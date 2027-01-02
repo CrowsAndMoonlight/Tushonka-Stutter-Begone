@@ -19,8 +19,8 @@ not repeated. Numbers are from single runs (indicative, not statistically rigoro
   `telem.exe explain/timeline/waits/probe/gpuprobe/alloc/bench`). TSB's own profiler/event-log writer
   (`ProfilerRuntime.cs`, `EventLogWriter.cs`, `Models.cs`, `Diag.cs`, `analysis/*.py`, the
   `-p:Profiling=true` build and `TSB_PROFILING` timers/hooks) was retired.
-- **Version/config:** single source `<VersionPrefix>` in `TushonkaStutterBegone.csproj` (currently 2.6.0;
-  the build generates `PluginVersion.g.cs` for `2.6.0` / `2.6.0-diag`). Plugin GUID
+- **Version/config:** single source `<VersionPrefix>` in `TushonkaStutterBegone.csproj` (currently 2.9.2;
+  the build generates `PluginVersion.g.cs` for `2.9.2` / `2.9.2-diag`). Plugin GUID
   `com.crowsandmoonlight.tushonkastutterbegone`; repository/source/license links embedded as
   `AssemblyMetadata` attributes. Release config keys: `General\Enabled`, `General\Prewarm`,
   `General\DeferredBudgetMs` (clamped 0.2-5.0, default 1.0), `Compatibility\AutoFallback`; the
@@ -1124,7 +1124,7 @@ All post-2.6.0 work landed together as **2.9.0** (no 2.7.0/2.8.0 releases). Rele
 
 - Build: release + diag both 0 warnings / 0 errors; single version source `VersionPrefix 2.9.0`.
 - Tests: `TsbLogicTests` **26/26 passed** (feature masks, fold rules including Tasks/quest/Overall/blur/QSO, QuietFrameGate); CI updated same.
-- Release audit: `tools/audit-release.ps1 -ExpectedVersion 2.9.0` **PASS (16 checks, 16 release types)** — 2 bounded log calls, 4 config binds, version 2.9.0, no profiler/diagnostic/Telemetry code or strings in decompiled text or raw binary.
+- Release audit: `tools/audit-release.ps1 -ExpectedVersion 2.9.0` **PASS (16 checks, 18 release types)** — 2 bounded log calls, 4 config binds, version 2.9.0, no profiler/diagnostic/Telemetry code or strings in decompiled text or raw binary.
 - Release DLL: **237,056 bytes**, SHA-256 `7ACD4A72ADA88FDC56DE630859B6E4380AEEBDE6BCEE37B0B0BDFDFDD7E1F2D2`.
 - Diagnostic DLL: **358,400 bytes**, SHA-256 `7052423FFA32585E6670E9243C038795B44EA7529F69140477F22E3CE5A925AD`.
 - Release zip `Tushonka-Stutter-Begone-2.9.0.zip`: **106,621 bytes**, SHA-256 `85F430C6EC884B85AC4B63D483F4D769AECD107C2B7A7CDA32A7253ABE944F40`; entries `BepInEx/plugins/Tushonka-Stutter-Begone/TushonkaStutterBegone.dll` (237,056 bytes, matches build), `LICENSE`, `README.md` (matches repo README at package time, 27,818 bytes / SHA-256 `3F11261393E7FBA27A8E1A2DBD754F3785D13F394E35D2406109775C982086B0`); `tar -tf` verified entry paths.
@@ -1153,10 +1153,30 @@ All post-2.6.0 work landed together as **2.9.0** (no 2.7.0/2.8.0 releases). Rele
   - User: "Test done, seem to have worked!"
   - A separate `DialogLaptopPresenter.Close` NRE observed in the prior 2.9.0 run (disposing a `StatisticsSpawn.CreateVerticalGroup` closure during FieldTerminal laptop/PDA teardown) did not recur in the 2.9.1 validation log; keep an eye on it if FieldTerminal users report laptop close errors.
 - **Artifacts:**
-  - Release DLL: **239,104 bytes**, SHA-256 `B33E5A667D7949494C571A5C30483A485E493D50C7D1419AB51BA19EDA6A7F73`; 0 warnings/0 errors; tests 26/26; `audit-release.ps1 -ExpectedVersion 2.9.1` PASS 16/16 (16 release types incl. FieldTerminalCompat, 2 bounded log calls, 4 config binds, fixes-only).
+  - Release DLL: **239,104 bytes**, SHA-256 `B33E5A667D7949494C571A5C30483A485E493D50C7D1419AB51BA19EDA6A7F73`; 0 warnings/0 errors; tests 26/26; `audit-release.ps1 -ExpectedVersion 2.9.1` PASS 16/16 (19 release types incl. FieldTerminalCompat, 2 bounded log calls, 4 config binds, fixes-only).
   - Diagnostic DLL: **360,960 bytes**, SHA-256 `658719F6B3371FCE710ADB66A0AAA990A3E23DCCAE38F53EA65297C84D01A22D`.
   - Release zip `Tushonka-Stutter-Begone-2.9.1.zip`: **107,938 bytes**, SHA-256 `F58E63912BDD16DEEBA2EDC2DDB42647762001342A93E5DF713BCCA356F0B1B6`; entries `BepInEx/plugins/Tushonka-Stutter-Begone/TushonkaStutterBegone.dll` (239,104 bytes, matches build), `LICENSE`, `README.md` (29,341 bytes, SHA-256 `503E3D3FC0E223ABC4466435647A536E76D7084A89952568BF3051FE2D6C07E0`); `tar -tf` verified.
   - Final 2.9.1 release DLL was built from the tested source; in-game validation used the same source as `2.9.0-diag` (AB38/6C7D builds) before the version-string bump. Release audit + logic tests passed after bump; no separate release smoke test was run.
+
+### v2.9.2: post-2.9.1 full code review + validation pass
+
+Three independent read-only review passes covered core runtime/corpse/keep paths, Tasks/quest + Overall modules, and compatibility/HookRegistry/audit/tests. Fixes included in this release:
+
+- **Circuit-breaker reset flag:** `_suspendResetPending` is now one-shot (cleared when `ResetPlayerStateInternal` runs), so a tripped feature no longer triggers a full raid reset + `QuietGate.Reset()` every frame.
+- **HUD re-arm after in-raid reset:** added `HudKeepAliveRuntime.RearmForRaid(world)`; circuit-breaker and compat-fallback reset paths call it after restoring `_worldRef` when HUD keep is still allowed (previously HUD keep stayed disarmed until the next world start).
+- **Player ContainersPanel pre-rebuild:** `DetachBeforeClose(..., allowPlayer: true)` actually reclaims/clears player slot views; if SlotPool is folded/failed and stale `_slotViews`/dogtag remain, vanilla `Close()` runs before the rebuild Show so the duplicate-key exception (`TacticalVest`) cannot hit the player panel.
+- **GeneratedGridsView recycling:** `TryPoolGridView` checks caps before removing the template mapping; if a generated child GridView cannot be pooled it is destroyed and unmapped, so recycled layouts do not retain stale child GridViews.
+- **Health panels:** `TrySkipPlayerHealthParamsClose`/`TrySkipPlayerHealthPanelClose` only skip Close and set `Moved` when the panel is actually active (no more `Moved=true` with default home position).
+- **PrepareItems repair:** only suppresses exceptions whose message contains `Collection was modified` (plus `InvalidOperationException` for managed/wrapped forms), and `QueueMissingItemViews` reports `handledAll`; when queue capacity is reached (or queueing fails) the exception is no longer swallowed with missing views.
+- **State sweep keys:** dead player EquipmentTab/ContainersPanel sweeps now clear keys/refs/moved state (and Show retracks when the old ref is dead); sweep trigger includes `_playerEquipmentTabKey`/`_playerPanelKey`; dead-corpse teardown clears `_complexPanelShown`/tab-hide flags.
+- **Screen-warm cleanup:** `TickScreenWarm` restores/discards a warmed screen when it is abandoned (DynamicMaps no-root mode, screen retrack, exception in activation) and `CancelScreenWarmForOpen` restores the stale screen if a different InventoryScreen opens first.
+- **Overall kept-hidden variants:** added `_overallKeptVisibleEntry`; keep-close records the visible entry whose roots stay `activeSelf=true`, and the next Show deactivates it if a different variant is restored or a new layout is built (fixes overlapping variants after switching sub-tab then closing/reopening). Cache clears when the StatisticsSpawn instance changes; dead duplicate-key entries are removed with `destroyRoots=true`.
+- **Tasks/quest pool decoupling:** `VirtualTasksList.ClearRowPool` no longer wipes linked-item/objective/reward pools (first Side virtualization was destroying active kept Story linked rows and prewarmed pools/fill jobs); added `ClearQuestPoolsForTeardown()` called from `TearDownTasksScreen` after the TasksScreen closes (also resets quest prewarm). `ClearObjectiveViewPools` now disposes live objective list states first; pooled/extra linked-item views dispose `UI` before hiding/destroying; kept TasksPanel fast-show always runs `FilterSort`.
+- **Reward pool:** `RewardFillJob` overflow flushes the oldest job synchronously instead of dropping its remaining rows; gate-off flush completes visible lists when not world-ending; `HarvestRewardContainer` destroys/unparents a reward list that cannot be pooled (pool full or PoolRewardList failure), fixing stale duplicate lists/orphans in `ShowInitialBlock`.
+- **Compat/fold policy:** `UIElement.Close` fold now includes `KeepTasks | VirtualTasksList`; unknown `EquipmentTab` methods use `LifecycleFallback`; `FeatureAllowed` treats Tasks keep/virtual-list/UI-blur suppression as independently gated when core keep hooks fail; `HealthyInventory` requires exactly 3 `get_activeSelf` replacements and `DynamicMaps` exactly 2 `get_activeInHierarchy` replacements (else unpatch + strict fallback); `MatchesPatch` for compat shims now requires the expected assembly when the patch assembly name is available (owner fallback only when unavailable); AutoFallback config wording now says verified shims still apply.
+- **Audit/tests/docs:** release audit regex now catches bare `Console`/`File`/`StreamWriter`/`Debug` calls and multi-line/non-generic `Config.Bind`; logic tests updated for new fold expectations; README/RESEARCH-NOTES version/type-count/scanner-frequency/generic-hook statements corrected; `Plugin.cs` config descriptions mention Tasks/Overall prewarm and reward/stat-row deferral (4 keys unchanged).
+- **Artifacts (v2.9.2):** release DLL **241,664 bytes**, SHA-256 `AC5D78AC0A9A0CA3064E0CD9781D33B7821AC59BBB9DCB27539D62B1459C0417`; diagnostic DLL **364,032 bytes**, SHA-256 `43A823E01F6788208652825AAC87040213EEEE7660DB707528148DA9E12847A1`; release zip `Tushonka-Stutter-Begone-2.9.2.zip` hashes are listed in the GitHub v2.9.2 release notes. Release + diag builds 0 warnings/0 errors; `TsbLogicTests` 26/26; updated release audit PASS 16/16 (19 release types, 2 bounded log calls, 4 config binds, no diag/Telemetry/binary strings). In-game validation of this review-fix build is pending after release; the 2.9.1 validation (`B33E...`) and 2.9.0 captures carry forward as the baseline.
+- **Residual notes from review:** kept TasksPanel fast-show now always runs `FilterSort`, but the virtual list still uses the quest snapshot/availability captured by the last vanilla Validate/Show (new quests added while the panel stays kept-hidden may require a panel flush/vanilla rebuild to appear); per-state objective cleanup callbacks on a long-lived `QuestObjectivesView` can accumulate until the view closes; `DialogLaptopPresenter.Close` NRE observed once in the 2.9.0 run was not reproduced in 2.9.1.
 
 ## Useful tools (outside repo, in temp)
 

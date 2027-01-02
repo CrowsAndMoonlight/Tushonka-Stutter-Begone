@@ -56,10 +56,13 @@ internal static class KeycardPouchCompat
     /// and GridView pools stay enabled and exclude pouch-owned views/grids at runtime.</summary>
     internal static TsbFeature FoldFeatures => TsbFeature.None;
 
-    /// <summary>True for Harmony patches applied from KeycardPouch.Client (or its GUID owner).</summary>
+    /// <summary>True for Harmony patches applied from KeycardPouch.Client (GUID owner only when the patch assembly is unavailable).</summary>
     internal static bool MatchesPatch(string? owner, string? assemblyName)
-        => string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(owner, OwnerId, StringComparison.Ordinal);
+    {
+        if (!string.IsNullOrEmpty(assemblyName))
+            return string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(owner, OwnerId, StringComparison.Ordinal);
+    }
 
     internal static void EnsureApplied()
     {

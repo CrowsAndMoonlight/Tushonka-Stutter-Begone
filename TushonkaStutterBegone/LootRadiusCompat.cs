@@ -80,13 +80,16 @@ internal static class LootRadiusCompat
     /// <summary>Feature groups folded while LootRadius compatibility is active (none).</summary>
     internal static TsbFeature FoldFeatures => TsbFeature.None;
 
-    /// <summary>True for Harmony patches applied from DrakiaXYZ-LootRadius (or its known owner ids).</summary>
+    /// <summary>True for Harmony patches applied from DrakiaXYZ-LootRadius (known owner ids only when the patch assembly is unavailable).</summary>
     internal static bool MatchesPatch(string? owner, string? assemblyName)
-        => string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(owner, "xyz.drakia.lootradius", StringComparison.Ordinal)
+    {
+        if (!string.IsNullOrEmpty(assemblyName))
+            return string.Equals(assemblyName, AssemblyName, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(owner, "xyz.drakia.lootradius", StringComparison.Ordinal)
             || string.Equals(owner, "LootPanelOpenPatch", StringComparison.Ordinal)
             || string.Equals(owner, "QuestItemDragPatch", StringComparison.Ordinal)
             || string.Equals(owner, "DropItemHighlightPatch", StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// True while TSB must not use kept InventoryScreen close / fast-show: only when LootRadius 1.6.x

@@ -14,7 +14,7 @@
     Requires ilspycmd (pass -IlSpyCmd, set $env:ILSPYCMD, or have ilspycmd on PATH).
 
 .EXAMPLE
-    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.9.1
+    powershell -File tools\audit-release.ps1 -Dll ..\build-release\TushonkaStutterBegone.dll -ExpectedVersion 2.9.2
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -102,14 +102,14 @@ try {
     Check ($typeHits.Count -eq 0) "types: no profiler/diagnostic types or hooks" ($typeHits -join ", ")
 
     # 2. Logging / file output: only the loaded LogInfo line and the bounded compatibility warning call
-    $logMatches = [regex]::Matches($text, '\.(Log(?:Info|Warning|Error|Debug|Message|Fatal)?|Console\.\w+|Debug\.\w+|File\.\w+|FileStream|StreamWriter)\s*\(')
+    $logMatches = [regex]::Matches($text, '(?<![\w])(?:[A-Za-z_]\w*\.Log(?:Info|Warning|Error|Debug|Message|Fatal)?|(?:[A-Za-z_]\w*\.)?(?:Console|Debug|File)\.\w+|FileStream|StreamWriter)\s*\(')
     $logLines = @()
     foreach ($m in $logMatches) {
         $ln = ($text.Substring(0, $m.Index) -split "`n").Count
         $logLines += ("L{0}: {1}" -f $ln, $lines[$ln - 1].Trim())
     }
     Check ($logMatches.Count -eq 2) "logging: exactly two log/file/console calls (loaded + compatibility fallback)" ("count=$($logMatches.Count) $(if ($logLines.Count) { '| ' + ($logLines -join ' | ') })")
-    $ioMatches = [regex]::Matches($text, '\.(Console\.\w+|Debug\.\w+|File\.\w+|FileStream|StreamWriter)\s*\(')
+    $ioMatches = [regex]::Matches($text, '(?<![\w])(?:(?:[A-Za-z_]\w*\.)?(?:Console|Debug|File)\.\w+|FileStream|StreamWriter)\s*\(')
     Check ($ioMatches.Count -eq 0) "logging: no file/console/debug output" ("count=$($ioMatches.Count)")
     $infoHits = @($logLines | Where-Object { $_ -match '\.LogInfo\(' })
     $warnHits = @($logLines | Where-Object { $_ -match '\.LogWarning\(' })
@@ -118,7 +118,7 @@ try {
     Check ($text.Contains('"compatibility fallback: unknown Harmony owner ')) "logging: compatibility fallback warning message present"
 
     # 3. Config binds
-    $binds = @([regex]::Matches($text, 'Config\.Bind<[^>]+>\("([^"]+)", "([^"]+)"') | ForEach-Object { $_.Groups[1].Value + "/" + $_.Groups[2].Value } | Sort-Object)
+    $binds = @([regex]::Matches($text, 'Config\.Bind(?:<[^>]+>)?\(\s*"([^"]+)"\s*,\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value + "/" + $_.Groups[2].Value } | Sort-Object)
     $expectedBinds = @('Compatibility/AutoFallback', 'General/DeferredBudgetMs', 'General/Enabled', 'General/Prewarm')
     Check ((($binds -join ",") -eq ($expectedBinds -join ","))) "config: exactly the 4 binds (3 General + Compatibility/AutoFallback)" ($binds -join ", ")
     $forbiddenBinds = @($text.Contains('"Profiling"'), $text.Contains('"Diagnostic"'))

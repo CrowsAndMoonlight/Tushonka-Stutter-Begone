@@ -203,6 +203,7 @@ internal static partial class ContainersPoolRuntime
     private static IntPtr _playerEquipmentKey;
     private static InventoryEquipment? _playerEquipmentRef;
     private static IntPtr _playerPanelKey;
+    private static ContainersPanel? _playerPanelRef;
     private static IntPtr _playerEquipmentTabKey;
     private static EquipmentTab? _playerEquipmentTabRef;
     private static bool _playerEquipmentTabAlive;
@@ -371,10 +372,19 @@ internal static partial class ContainersPoolRuntime
         LogNote("hooks", $"keep-alive hook set -> {(hooksOk ? "ok" : "disabled (falling back to vanilla)")}");
     }
 
-    // Per-feature readiness: master switch, fail-closed keep hook gate, circuit-breaker suspension and
-    // the compatibility fold mask (CompatGuard.Allows includes active compat-shim fold features).
+    // Independently gated feature groups (Tasks keep/virtual list, UI blur suppression) verify their own
+    // hook sets in Plugin.cs; they stay available even if an unrelated core keep hook failed to apply.
+    private const TsbFeature IndependentFeatureMask =
+        TsbFeature.KeepTasks | TsbFeature.VirtualTasksList | TsbFeature.DisableUiBlur;
+
+    // Per-feature readiness: master switch, fail-closed keep hook gate (core keep/prewarm features only),
+    // circuit-breaker suspension and the compatibility fold mask (CompatGuard.Allows includes active
+    // compat-shim fold features).
     private static bool FeatureAllowed(TsbFeature feature)
-        => _enabled && _keepHooksOk && !_keepSuspended && CompatGuard.Allows(feature);
+        => _enabled
+            && (_keepHooksOk || (feature & ~IndependentFeatureMask) == 0)
+            && !_keepSuspended
+            && CompatGuard.Allows(feature);
 
     private static bool TabSwitchKeepAllowed
         => FeatureAllowed(TsbFeature.KeepPanels) || FeatureAllowed(TsbFeature.KeepHealth) || FeatureAllowed(TsbFeature.KeepCorpse);
@@ -491,10 +501,20 @@ internal static partial class ContainersPoolRuntime
                 LogNote("corpse", "state sweep: tracked corpse panel is dead -> tear down corpse UI state");
                 TearDownCorpseUiForReset("dead-sweep");
             }
-            if (_playerEquipmentTabAlive && !IsAliveTab(_playerEquipmentTabRef))
+            if (_playerEquipmentTabKey != IntPtr.Zero && !IsAliveTab(_playerEquipmentTabRef))
             {
                 LogNote("keep-alive", "state sweep: tracked player EquipmentTab is dead");
                 _playerEquipmentTabAlive = false;
+                _playerEquipmentTabKey = IntPtr.Zero;
+                _playerEquipmentTabRef = null;
+                _equipTabMoved = false;
+                _equipTabHomeLocalPos = default;
+            }
+            if (_playerPanelKey != IntPtr.Zero && !IsAliveComp(_playerPanelRef))
+            {
+                LogNote("keep-alive", "state sweep: tracked player ContainersPanel is dead -> clear");
+                _playerPanelKey = IntPtr.Zero;
+                _playerPanelRef = null;
             }
             if ((_tasksScreenKey != IntPtr.Zero || _tasksBuilt || _tasksKept || _tasksMoved) && !IsTasksAlive(_tasksScreenRef))
             {
@@ -610,8 +630,12 @@ internal static partial class ContainersPoolRuntime
             LogNote("world", "compat auto-fallback -> full raid-scope reset (falling back to vanilla paths)");
             ResetPlayerStateInternal("compat-fallback");
             // Still in the raid: keep the world reference so the liveness watchdog and any still-enabled
-            // features stay raid-scope aware for the rest of this raid.
-            if (IsWorldAlive(trackedWorld)) _worldRef = trackedWorld;
+            // features stay raid-scope aware for the rest of this raid. HUD keep re-arms if not folded.
+            if (IsWorldAlive(trackedWorld))
+            {
+                _worldRef = trackedWorld;
+                try { HudKeepAliveRuntime.RearmForRaid(trackedWorld); } catch (Exception ex) { LogError("rearm-hud-compat", ex); }
+            }
         }
         catch (Exception ex) { LogError("compat-fallback", ex); }
     }
@@ -624,6 +648,7 @@ internal static partial class ContainersPoolRuntime
     {
         bool prevEnding = _worldEnding;
         _worldEnding = true;
+        _suspendResetPending = false;
         if (reason != "initialize") LogNote("world", $"raid UI reset ({reason}, enabled={_enabled}, hadState={HasTrackedRaidState()})");
         try
         {
@@ -768,6 +793,10 @@ internal static partial class ContainersPoolRuntime
             _complexPanelKey = IntPtr.Zero;
             _complexPanelRef = null;
             _corpseTab = null;
+            _complexPanelShown = false;
+            _complexKeptForTabSwitch = false;
+            _corpseTabHidePending = false;
+            _corpseTabHideDelay = 0;
         }
     }
 
@@ -1068,6 +1097,7 @@ internal static partial class ContainersPoolRuntime
         _playerEquipmentKey = IntPtr.Zero;
         _playerEquipmentRef = null;
         _playerPanelKey = IntPtr.Zero;
+        _playerPanelRef = null;
         _playerEquipmentTabKey = IntPtr.Zero;
         _playerEquipmentTabRef = null;
         _playerEquipmentTabAlive = false;
@@ -1259,19 +1289,25 @@ internal static partial class ContainersPoolRuntime
         // reset on the next frame so every off-canvas root / kept panel returns to the vanilla state.
         if (_suspendResetPending)
         {
+            _suspendResetPending = false; // one-shot: the reset below clears state; NoteError cannot re-arm while _worldEnding is true
             var trackedWorld = _worldRef;
             LogNote("world", "circuit breaker tripped -> full raid-scope reset (keep-alive falls back to vanilla)");
             ResetPlayerStateInternal("circuit-breaker");
             // Still in the raid: keep the world reference so the liveness watchdog and any still-enabled
-            // keep features stay raid-scope aware for the rest of this raid.
-            if (IsWorldAlive(trackedWorld)) _worldRef = trackedWorld;
+            // keep features stay raid-scope aware for the rest of this raid. HUD keep is re-armed too when
+            // its feature is still allowed (e.g. a single unrelated feature tripped the breaker).
+            if (IsWorldAlive(trackedWorld))
+            {
+                _worldRef = trackedWorld;
+                try { HudKeepAliveRuntime.RearmForRaid(trackedWorld); } catch (Exception ex) { LogError("rearm-hud-circuit", ex); }
+            }
         }
         // State-integrity sweep (throttled; recovery check, not a per-frame hot path): drop keep/move flags
         // whose tracked component is already dead.
         if ((Time.frameCount & 7) == 0
             && (_screenKept || _screenMoved || _itemsPanelMoved || _equipTabMoved || _healthParamsMoved
                 || _healthPanelMoved || _complexPanelMoved || _corpseHeld || _complexPanelKey != IntPtr.Zero
-                || _screenWarmMoved || _playerEquipmentTabAlive || _tasksScreenKey != IntPtr.Zero
+                || _screenWarmMoved || _playerEquipmentTabAlive || _playerEquipmentTabKey != IntPtr.Zero || _playerPanelKey != IntPtr.Zero || _tasksScreenKey != IntPtr.Zero
                 || _tasksBuilt || _tasksKept || _tasksMoved))
             SweepDeadTrackedObjects();
         // Safety: a fake-active window only spans one synchronous ItemsPanel.Show entry.

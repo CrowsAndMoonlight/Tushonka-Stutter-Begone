@@ -111,9 +111,16 @@ internal static partial class ContainersPoolRuntime
         try
         {
             IntPtr panelKey = panel.Pointer;
-            if (_playerPanelKey == IntPtr.Zero && _playerEquipmentKey != IntPtr.Zero && equipment != null && equipment.Pointer == _playerEquipmentKey)
+            bool oldDead = _playerPanelKey != IntPtr.Zero && !IsAliveComp(_playerPanelRef);
+            if ((_playerPanelKey == IntPtr.Zero || oldDead) && _playerEquipmentKey != IntPtr.Zero && equipment != null && equipment.Pointer == _playerEquipmentKey)
             {
+                if (oldDead)
+                {
+                    _playerPanelKey = IntPtr.Zero;
+                    _playerPanelRef = null;
+                }
                 _playerPanelKey = panelKey;
+                _playerPanelRef = panel;
                 LogNote("keep-alive", $"tracking player ContainersPanel panel=0x{panelKey.ToInt64() & 0xFFFFFF:X} built={IsOpenContainersPanel(panel)}");
             }
             if (panelKey != _playerPanelKey) return false;
@@ -121,7 +128,15 @@ internal static partial class ContainersPoolRuntime
             if (!IsOpenContainersPanel(panel))
             {
                 // Views were closed by someone else; return them to the pool and let the normal Show rebuild.
-                DetachBeforeClose(panel, "player-pre-rebuild");
+                DetachBeforeClose(panel, "player-pre-rebuild", true);
+                var staleDict = panel._slotViews;
+                if ((staleDict != null && staleDict.Count > 0) || panel._dogtagSlotView != null)
+                {
+                    // SlotPool folded/failed to detach: let vanilla Close clear/destroy the stale entries so
+                    // the upcoming Show does not hit the duplicate-key dictionary exception.
+                    try { panel.Close(); }
+                    catch (Exception ex) { LogError("player-pre-rebuild-close", ex); }
+                }
                 _deferAllGridViewsOnce = true; // first player build: defer every grid item view to quiet frames
                 return false;
             }

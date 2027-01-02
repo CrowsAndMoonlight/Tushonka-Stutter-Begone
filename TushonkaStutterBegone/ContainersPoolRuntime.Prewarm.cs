@@ -296,8 +296,8 @@ internal static partial class ContainersPoolRuntime
             return;
         }
         if (_worldEnding || _worldRef == null) return; // raid worlds only
-        if (DynamicMapsCompat.NoRootKeepAlive) { _screenWarmState = 2; return; }
-        if (_screenKey != IntPtr.Zero || _screenRef != null) { _screenWarmState = 2; return; }
+        if (DynamicMapsCompat.NoRootKeepAlive) { RestoreScreenWarmIfNeeded(); _screenWarmState = 2; return; }
+        if (_screenKey != IntPtr.Zero || _screenRef != null) { RestoreScreenWarmIfNeeded(); _screenWarmState = 2; return; }
         if (_gridPrewarmPending || _prewarmScheduled || _corpsePrewarmPending) return;
         int frame = Time.frameCount;
         try
@@ -360,6 +360,7 @@ internal static partial class ContainersPoolRuntime
         catch (Exception ex)
         {
             LogError("screen-warm", ex);
+            try { RestoreScreenWarmIfNeeded(); } catch (Exception ex2) { LogError("screen-warm-restore", ex2); }
             _screenWarmState = 2;
         }
     }
@@ -367,7 +368,14 @@ internal static partial class ContainersPoolRuntime
     private static void CancelScreenWarmForOpen(InventoryScreen? screen)
     {
         if (!_screenWarmMoved || screen == null || _screenPrewarmRef == null) return;
-        if (screen.Pointer != _screenPrewarmRef.Pointer) return;
+        if (screen.Pointer != _screenPrewarmRef.Pointer)
+        {
+            // First open is a different InventoryScreen than the warmed one: do not leave the warmed
+            // screen active off-canvas forever.
+            try { AbortOverallScreenPrewarm(); } catch { }
+            RestoreScreenWarmIfNeeded();
+            return;
+        }
         try { AbortOverallScreenPrewarm(); } catch { }
         try
         {

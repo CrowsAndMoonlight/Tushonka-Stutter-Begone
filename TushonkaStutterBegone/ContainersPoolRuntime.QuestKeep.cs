@@ -424,6 +424,7 @@ internal static partial class ContainersPoolRuntime
             if (_tpMoved || _tpHidden) RestoreTasksPanelView(panel);
             _tpKept = false;
             if (panel.gameObject != null && !panel.gameObject.activeSelf) panel.gameObject.SetActive(true);
+            _tpDirtyOnShow = true; // always refresh filter/sort/visibility on a kept fast-show
             if (_tpDirtyOnShow)
             {
                 _tpDirtyOnShow = false;

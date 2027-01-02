@@ -583,12 +583,14 @@ internal static partial class ContainersPoolRuntime
             if (!_healthParamsAlive || !IsAliveComp(hp)) { _healthParamsAlive = false; return false; }
             if (!_healthParamsMoved)
             {
-                if (hp.gameObject.activeSelf)
+                if (!hp.gameObject.activeSelf)
                 {
-                    var tr = hp.transform;
-                    _healthParamsHome = tr.localPosition;
-                    tr.localPosition = _healthParamsHome + new Vector3(100000f, 0f, 0f);
+                    _healthParamsAlive = false;
+                    return false;
                 }
+                var tr = hp.transform;
+                _healthParamsHome = tr.localPosition;
+                tr.localPosition = _healthParamsHome + new Vector3(100000f, 0f, 0f);
                 _healthParamsMoved = true;
                 _healthParamsKey = hp.Pointer;
                 _healthParamsRef = hp;
@@ -655,12 +657,14 @@ internal static partial class ContainersPoolRuntime
             if (!_healthPanelAlive || !IsAliveComp(hp)) { _healthPanelAlive = false; return false; }
             if (!_healthPanelMoved)
             {
-                if (hp.gameObject.activeSelf)
+                if (!hp.gameObject.activeSelf)
                 {
-                    var tr = hp.transform;
-                    _healthPanelHome = tr.localPosition;
-                    tr.localPosition = _healthPanelHome + new Vector3(100000f, 0f, 0f);
+                    _healthPanelAlive = false;
+                    return false;
                 }
+                var tr = hp.transform;
+                _healthPanelHome = tr.localPosition;
+                tr.localPosition = _healthPanelHome + new Vector3(100000f, 0f, 0f);
                 _healthPanelMoved = true;
                 _healthPanelKey = hp.Pointer;
                 _healthPanelRef = hp;

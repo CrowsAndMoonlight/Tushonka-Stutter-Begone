@@ -37,8 +37,16 @@ internal static partial class ContainersPoolRuntime
         try
         {
             IntPtr tabKey = tab.Pointer;
-            if (_playerEquipmentTabKey == IntPtr.Zero && _playerEquipmentKey != IntPtr.Zero && equipment != null && equipment.Pointer == _playerEquipmentKey)
+            bool oldDead = _playerEquipmentTabKey != IntPtr.Zero && !IsAliveTab(_playerEquipmentTabRef);
+            if ((_playerEquipmentTabKey == IntPtr.Zero || oldDead) && _playerEquipmentKey != IntPtr.Zero && equipment != null && equipment.Pointer == _playerEquipmentKey)
             {
+                if (oldDead)
+                {
+                    _playerEquipmentTabKey = IntPtr.Zero;
+                    _playerEquipmentTabRef = null;
+                    _equipTabMoved = false;
+                    _equipTabHomeLocalPos = default;
+                }
                 _playerEquipmentTabKey = tabKey;
                 _playerEquipmentTabRef = tab;
                 LogNote("keep-alive", $"tracking player EquipmentTab tab=0x{tabKey.ToInt64() & 0xFFFFFF:X} built={IsOpenEquipmentTab(tab)}");

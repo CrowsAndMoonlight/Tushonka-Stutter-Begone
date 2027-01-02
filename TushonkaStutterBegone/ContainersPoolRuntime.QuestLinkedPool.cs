@@ -32,10 +32,14 @@ internal static partial class ContainersPoolRuntime
                 var view = list[i];
                 try
                 {
-                    if (view != null && view.Pointer != IntPtr.Zero && view.m_CachedPtr != IntPtr.Zero && view.gameObject != null)
+                    if (view != null && view.Pointer != IntPtr.Zero && view.m_CachedPtr != IntPtr.Zero)
                     {
-                        view.gameObject.SetActive(false);
-                        UnityEngine.Object.Destroy(view.gameObject);
+                        try { if (view.UI != null) view.UI.Dispose(); } catch { }
+                        if (view.gameObject != null)
+                        {
+                            view.gameObject.SetActive(false);
+                            UnityEngine.Object.Destroy(view.gameObject);
+                        }
                     }
                 }
                 catch { }
@@ -125,9 +129,12 @@ internal static partial class ContainersPoolRuntime
                 var view = pool[i];
                 try
                 {
-                    if (view != null && view.Pointer != IntPtr.Zero && view.m_CachedPtr != IntPtr.Zero
-                        && view.gameObject != null && view.gameObject.activeSelf)
-                        view.gameObject.SetActive(false);
+                    if (view != null && view.Pointer != IntPtr.Zero && view.m_CachedPtr != IntPtr.Zero)
+                    {
+                        try { if (view.UI != null) view.UI.Dispose(); } catch { }
+                        if (view.gameObject != null && view.gameObject.activeSelf)
+                            view.gameObject.SetActive(false);
+                    }
                 }
                 catch { }
             }

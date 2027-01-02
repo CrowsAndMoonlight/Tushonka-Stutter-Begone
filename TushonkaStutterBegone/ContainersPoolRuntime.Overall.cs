@@ -56,10 +56,31 @@ internal static partial class ContainersPoolRuntime
     private sealed class OverallStatsEntry
     {
         public readonly OverallStatsKey Key;
+        public readonly IntPtr SpawnPtr;
         public readonly List<GameObject> Roots = new();
         public bool Active;
 
-        public OverallStatsEntry(OverallStatsKey key) { Key = key; }
+        public OverallStatsEntry(OverallStatsKey key, IntPtr spawnPtr)
+        {
+            Key = key;
+            SpawnPtr = spawnPtr;
+        }
+    }
+
+    // Parked vertical groups that were dropped from the cache while their owning StatisticsSpawn is still
+    // alive. They stay inactive until vanilla StatisticsSpawn.Close disposes its UI composite and destroys
+    // them through the original CreateVerticalGroup cleanup delegates; destroying them earlier would make
+    // those delegates throw NullReferenceException later. Dead entries are pruned once Unity destroys them.
+    private sealed class RetiredOverallRoot
+    {
+        public readonly IntPtr Ptr;
+        public readonly GameObject Go;
+
+        public RetiredOverallRoot(IntPtr ptr, GameObject go)
+        {
+            Ptr = ptr;
+            Go = go;
+        }
     }
 
     private static bool _overallStatsHooksOk;
@@ -67,6 +88,7 @@ internal static partial class ContainersPoolRuntime
     private static readonly Dictionary<OverallStatsKey, OverallStatsEntry> OverallStatsEntries = new();
     private static readonly List<OverallStatsEntry> OverallStatsOrder = new();
     private static readonly HashSet<IntPtr> OverallStatsRootOwner = new();
+    private static readonly List<RetiredOverallRoot> RetiredOverallStatsRoots = new();
     private static OverallStatsEntry? _overallStatsCurrent;
     private static OverallStatsEntry? _overallStatsBuilding;
     private static StatisticsSpawn? _overallStatsSpawnRef;
@@ -162,6 +184,16 @@ internal static partial class ContainersPoolRuntime
             _overallPrewarmScreen = null;
             try { ClearOverallStatsCache(); } catch { }
             _overallPrewarmStep = 2;
+            return;
+        }
+        StatisticsSpawn? statsSpawn = null;
+        try { statsSpawn = overall._statsSpawn; } catch { }
+        if (!OverallSpawnCanBuild(statsSpawn))
+        {
+#if TSB_DIAG
+            LogNote("overall", $"prewarm aborted: stats spawn templates unavailable f={Time.frameCount}");
+#endif
+            CleanupOverallScreenPrewarm(true);
             return;
         }
         int frame = Time.frameCount;
@@ -497,6 +529,16 @@ internal static partial class ContainersPoolRuntime
                 || overallStats == null || overallStats.Pointer == IntPtr.Zero
                 || invCtrl == null || invCtrl.Pointer == IntPtr.Zero)
                 return;
+            StatisticsSpawn? statsSpawn = null;
+            try { statsSpawn = overall._statsSpawn; } catch { }
+            if (!OverallSpawnCanBuild(statsSpawn))
+            {
+#if TSB_DIAG
+                LogNote("overall", $"prewarm skipped: stats spawn templates unavailable f={Time.frameCount}");
+#endif
+                _overallPrewarmStep = 2;
+                return;
+            }
             _overallPrewarmScreen = overall;
             try { if (overall.gameObject != null && !overall.gameObject.activeSelf) overall.gameObject.SetActive(true); } catch { }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -545,27 +587,125 @@ internal static partial class ContainersPoolRuntime
     {
         _overallKeptVisibleEntry = null;
         ReleaseOverallKeptScreen();
+        var spawn = _overallStatsSpawnRef;
+        IntPtr spawnPtr = IntPtr.Zero;
+        try { if (spawn != null) spawnPtr = spawn.Pointer; } catch { }
+        bool spawnAlive = IsOverallSpawnAlive(spawnPtr);
         for (int i = 0; i < OverallStatsOrder.Count; i++)
         {
             var roots = OverallStatsOrder[i].Roots;
             for (int j = 0; j < roots.Count; j++)
-            {
-                var go = roots[j];
-                if (!IsAliveGo(go)) continue;
-                try { UnityEngine.Object.Destroy(go); } catch { }
-            }
+                RetireOrDestroyOverallRoot(spawnPtr, spawnAlive, roots[j]);
         }
         OverallStatsEntries.Clear();
         OverallStatsOrder.Clear();
-        OverallStatsRootOwner.Clear();
         _overallStatsCurrent = null;
         _overallStatsBuilding = null;
         _overallStatsSpawnRef = null;
         ClearStatRowFillJobs();
+        PruneRetiredOverallStatsRoots();
+        RebuildOverallRootOwnerSet();
     }
 
     private static bool IsAliveGo(GameObject? go)
         => go != null && go.Pointer != IntPtr.Zero && go.m_CachedPtr != IntPtr.Zero;
+
+    /// <summary>True when the currently tracked StatisticsSpawn component is still alive and matches spawnPtr.</summary>
+    private static bool IsOverallSpawnAlive(IntPtr spawnPtr)
+    {
+        if (spawnPtr == IntPtr.Zero) return false;
+        var spawn = _overallStatsSpawnRef;
+        try
+        {
+            return spawn != null && spawn.Pointer == spawnPtr && spawn.m_CachedPtr != IntPtr.Zero;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// True when the StatisticsSpawn still has its vanilla build references (container, vertical-group
+    /// template and StatGroupView template). If any of these were destroyed there is no safe way to run
+    /// vanilla SpawnStats: it would throw on every group/column creation, so prewarm/build skips it instead.
+    /// </summary>
+    private static bool OverallSpawnCanBuild(StatisticsSpawn? spawn)
+    {
+        if (spawn == null || spawn.Pointer == IntPtr.Zero || spawn.m_CachedPtr == IntPtr.Zero) return false;
+        try
+        {
+            var container = spawn._statsContainer;
+            var horizontal = spawn._horizontalGroup;
+            var template = spawn._statGroupViewTemplate;
+            return container != null && container.Pointer != IntPtr.Zero && container.m_CachedPtr != IntPtr.Zero
+                && horizontal != null && horizontal.Pointer != IntPtr.Zero && horizontal.m_CachedPtr != IntPtr.Zero
+                && template != null && template.Pointer != IntPtr.Zero && template.m_CachedPtr != IntPtr.Zero;
+        }
+        catch { return false; }
+    }
+
+#if TSB_DIAG
+    private static string OverallSpawnBuildIssue(StatisticsSpawn? spawn)
+    {
+        if (spawn == null || spawn.Pointer == IntPtr.Zero || spawn.m_CachedPtr == IntPtr.Zero) return "spawn dead";
+        try
+        {
+            var container = spawn._statsContainer;
+            var horizontal = spawn._horizontalGroup;
+            var template = spawn._statGroupViewTemplate;
+            bool c = container != null && container.Pointer != IntPtr.Zero && container.m_CachedPtr != IntPtr.Zero;
+            bool h = horizontal != null && horizontal.Pointer != IntPtr.Zero && horizontal.m_CachedPtr != IntPtr.Zero;
+            bool t = template != null && template.Pointer != IntPtr.Zero && template.m_CachedPtr != IntPtr.Zero;
+            return $"container={c} horizontal={h} template={t}";
+        }
+        catch (Exception ex) { return ex.GetType().Name; }
+    }
+#endif
+
+    /// <summary>
+    /// Deactivates a cached vertical group and either retires it (spawn alive: vanilla CreateVerticalGroup
+    /// cleanup delegates still reference it and destroy it cleanly on StatisticsSpawn.Close) or destroys it
+    /// outright when the owning spawn is already dead.
+    /// </summary>
+    private static void RetireOrDestroyOverallRoot(IntPtr spawnPtr, bool spawnAlive, GameObject? go)
+    {
+        if (go == null) return;
+        IntPtr ptr = IntPtr.Zero;
+        try { ptr = go.Pointer; } catch { }
+        if (!IsAliveGo(go))
+        {
+            if (ptr != IntPtr.Zero) OverallStatsRootOwner.Remove(ptr);
+            return;
+        }
+        try { if (go.activeSelf) go.SetActive(false); } catch { }
+        if (spawnAlive)
+        {
+            if (ptr != IntPtr.Zero) OverallStatsRootOwner.Add(ptr);
+            RetiredOverallStatsRoots.Add(new RetiredOverallRoot(ptr, go));
+            return;
+        }
+        try { UnityEngine.Object.Destroy(go); } catch { }
+        if (ptr != IntPtr.Zero) OverallStatsRootOwner.Remove(ptr);
+    }
+
+    private static void PruneRetiredOverallStatsRoots()
+    {
+        for (int i = RetiredOverallStatsRoots.Count - 1; i >= 0; i--)
+        {
+            var retired = RetiredOverallStatsRoots[i];
+            if (IsAliveGo(retired.Go)) continue;
+            RetiredOverallStatsRoots.RemoveAt(i);
+            if (retired.Ptr != IntPtr.Zero) OverallStatsRootOwner.Remove(retired.Ptr);
+        }
+    }
+
+    private static void RebuildOverallRootOwnerSet()
+    {
+        OverallStatsRootOwner.Clear();
+        for (int i = 0; i < RetiredOverallStatsRoots.Count; i++)
+        {
+            var retired = RetiredOverallStatsRoots[i];
+            if (IsAliveGo(retired.Go) && retired.Ptr != IntPtr.Zero) OverallStatsRootOwner.Add(retired.Ptr);
+        }
+    }
 
     private static void SetEntryActive(OverallStatsEntry entry, bool active)
     {
@@ -597,22 +737,20 @@ internal static partial class ContainersPoolRuntime
 
     private static void RemoveOverallStatsEntry(OverallStatsEntry entry, bool destroyRoots)
     {
-        try
+        if (destroyRoots)
         {
-            if (destroyRoots)
-            {
-                for (int i = 0; i < entry.Roots.Count; i++)
-                {
-                    var go = entry.Roots[i];
-                    if (IsAliveGo(go)) { try { UnityEngine.Object.Destroy(go); } catch { } }
-                }
-            }
+            bool spawnAlive = IsOverallSpawnAlive(entry.SpawnPtr);
+            for (int i = 0; i < entry.Roots.Count; i++)
+                RetireOrDestroyOverallRoot(entry.SpawnPtr, spawnAlive, entry.Roots[i]);
+            PruneRetiredOverallStatsRoots();
         }
-        catch { }
-        for (int i = 0; i < entry.Roots.Count; i++)
+        else
         {
-            var go = entry.Roots[i];
-            if (go != null) { try { OverallStatsRootOwner.Remove(go.Pointer); } catch { } }
+            for (int i = 0; i < entry.Roots.Count; i++)
+            {
+                var go = entry.Roots[i];
+                if (go != null) { try { OverallStatsRootOwner.Remove(go.Pointer); } catch { } }
+            }
         }
         try
         {
@@ -648,27 +786,10 @@ internal static partial class ContainersPoolRuntime
         }
     }
 
-    private static void DiscoverOverallStatsRoots(Transform container, OverallStatsEntry entry)
-    {
-        int cc = 0;
-        try { cc = container.childCount; } catch { return; }
-        for (int i = 0; i < cc; i++)
-        {
-            Transform? ch = null;
-            try { ch = container.GetChild(i); } catch { continue; }
-            if (ch == null || ch.Pointer == IntPtr.Zero) continue;
-            GameObject? go = null;
-            try { go = ch.gameObject; } catch { }
-            if (go == null || go.Pointer == IntPtr.Zero) continue;
-            if (!OverallStatsRootOwner.Add(go.Pointer)) continue;
-            entry.Roots.Add(go);
-            try { if (go.activeSelf != entry.Active) go.SetActive(entry.Active); } catch { }
-        }
-    }
-
-    /// <summary>Per-frame scan: attaches any new statistics container children to the entry being built.</summary>
+    /// <summary>Per-frame liveness check for the Overall stats cache and retired-root pruning.</summary>
     internal static void TickOverallStatsCache()
     {
+        if (RetiredOverallStatsRoots.Count > 0) PruneRetiredOverallStatsRoots();
         if (OverallStatsOrder.Count == 0) return;
         if (_worldEnding || !_overallStatsHooksOk || !FeatureAllowed(TsbFeature.KeepPanels))
         {
@@ -681,29 +802,26 @@ internal static partial class ContainersPoolRuntime
         {
             var spawn = _overallStatsSpawnRef;
             if (spawn == null || spawn.Pointer == IntPtr.Zero || spawn.m_CachedPtr == IntPtr.Zero)
-            {
                 ClearOverallStatsCache();
-                return;
-            }
-            var container = spawn._statsContainer;
-            if (container == null || container.Pointer == IntPtr.Zero || container.m_CachedPtr == IntPtr.Zero) return;
-            var building = _overallStatsBuilding;
-            if (building != null && OverallStatsOrder.Contains(building))
-                DiscoverOverallStatsRoots(container, building);
         }
         catch (Exception ex) { LogError("overall-scan", ex); }
     }
 
-    /// <summary>Postfix for StatisticsSpawn.CreateVerticalGroup: tag a newly spawned column to the building entry.</summary>
-    internal static void OnOverallStatsVerticalGroupCreated(GameObject? result)
+    /// <summary>
+    /// Postfix for StatisticsSpawn.CreateVerticalGroup: tag the newly created vertical group to the
+    /// building entry. Only groups returned by this method are tracked; children of _statsContainer are
+    /// never scanned, so template objects placed under it are not mistaken for cached groups and destroyed.
+    /// </summary>
+    internal static void OnOverallStatsVerticalGroupCreated(StatisticsSpawn? spawn, GameObject? result)
     {
         if (!_overallStatsHooksOk || _worldEnding || !FeatureAllowed(TsbFeature.KeepPanels)) return;
-        if (OverviewCacheEmpty()) return;
+        if (spawn == null || spawn.Pointer == IntPtr.Zero || spawn.m_CachedPtr == IntPtr.Zero) return;
         if (result == null || result.Pointer == IntPtr.Zero || result.m_CachedPtr == IntPtr.Zero) return;
         try
         {
             var building = _overallStatsBuilding;
             if (building == null || !OverallStatsOrder.Contains(building)) return;
+            if (building.SpawnPtr != spawn.Pointer) return;
             if (!OverallStatsRootOwner.Add(result.Pointer)) return;
             building.Roots.Add(result);
             try { if (result.activeSelf != building.Active) result.SetActive(building.Active); } catch { }
@@ -711,10 +829,11 @@ internal static partial class ContainersPoolRuntime
         catch (Exception ex) { LogError("overall-vgroup", ex); }
     }
 
-    private static bool OverviewCacheEmpty() => OverallStatsOrder.Count == 0;
-
     internal static bool StatsSpawnPrefix(StatisticsSpawn? __instance, Profile? profile, CountersCollection? counters, StatisticsSpawn.EStatisticsType type)
     {
+        // Only the Overall tab uses the cached layout (type Overall). The post-raid SessionResultStatistics
+        // screen calls SpawnStats with type Session on its own StatisticsSpawn; leave it completely vanilla.
+        if ((int)type != (int)StatisticsSpawn.EStatisticsType.Overall) return true;
         if (!_overallStatsHooksOk || _worldEnding || !FeatureAllowed(TsbFeature.KeepPanels)) return true;
         if (__instance == null || __instance.Pointer == IntPtr.Zero || __instance.m_CachedPtr == IntPtr.Zero) return true;
         try
@@ -750,6 +869,19 @@ internal static partial class ContainersPoolRuntime
                 return false;
             }
 
+            // Do not let vanilla SpawnStats run on a StatisticsSpawn whose layout/view templates were
+            // destroyed (it would throw on every CreateVerticalGroup and async CreateView call). The cache
+            // lookup above can still restore already-parked roots without the templates.
+            if (!OverallSpawnCanBuild(__instance))
+            {
+#if TSB_DIAG
+                LogOnce("overall-spawn-skip", $"overall: stats spawn templates unavailable; stats build skipped ({OverallSpawnBuildIssue(__instance)})");
+#else
+                LogOnce("overall-spawn-skip", "overall: stats spawn templates unavailable; stats build skipped");
+#endif
+                return false;
+            }
+
             // Hide every parked/visible variant (including the kept-visible one left active under the
             // CanvasGroup-hidden tab) before the vanilla build appends new roots.
             var keptVisible = _overallKeptVisibleEntry;
@@ -766,7 +898,7 @@ internal static partial class ContainersPoolRuntime
             if (OverallStatsOrder.Count >= MaxOverallStatsEntries)
                 EvictOldestOverallStatsEntry();
 
-            entry = new OverallStatsEntry(key) { Active = true };
+            entry = new OverallStatsEntry(key, __instance.Pointer) { Active = true };
             OverallStatsEntries[key] = entry;
             OverallStatsOrder.Add(entry);
             _overallStatsCurrent = entry;

@@ -398,7 +398,7 @@ internal static class Patches
 
     internal static void StatsCreateVerticalGroupPostfix(StatisticsSpawn __instance, GameObject __result)
     {
-        try { ContainersPoolRuntime.OnOverallStatsVerticalGroupCreated(__result); }
+        try { ContainersPoolRuntime.OnOverallStatsVerticalGroupCreated(__instance, __result); }
         catch (Exception ex) { ContainersPoolRuntime.LogError("overall-vgroup-postfix", ex); }
     }
 
